@@ -159,3 +159,28 @@ def bias_cpu(layers,z):
         out[:,i:j].copy_(b)
     return out
 
+def atom_pair_add(p,module,z,atom_to_token,to_keys,W,H):
+    # The atom-token map is one-hot or all-zero for padding. Validate before
+    # replacing the dense one-hot contraction by direct indexed gathering.
+    B,A,N=atom_to_token.shape
+    indices=[]
+    for i,j in ranges(A,"LMI_BULK_MAP_ROWS",128):
+        x=atom_to_token[:,i:j]
+        v,ind=x.max(-1)
+        if not bool(((v==0)|(v==1)).all() and (x.min(-1).values==0).all() and (x.sum(-1)==v).all()):
+            raise RuntimeError("atom-token map is not one-hot; disable bulk diffusion and inspect input")
+        indices.append(torch.where(v==1,ind+1,0))
+    idx=torch.cat(indices,dim=1)
+    qi=idx.reshape(B,A//W,W).cpu()
+    ki=to_keys(idx.unsqueeze(-1).float()).squeeze(-1).long().cpu()
+    zz=None
+    for i,j in ranges(N):
+        x=module(z[:,i:j].float())
+        if zz is None: zz=torch.empty((B,N,N,x.shape[-1]),dtype=x.dtype,device='cpu')
+        zz[:,i:j].copy_(x)
+    for i,j in ranges(A//W,"LMI_BULK_ATOM_WINDOWS",8):
+        q=qi[:,i:j,:,None]; k=ki[:,i:j,None,:]
+        x=zz[torch.arange(B)[:,None,None,None],(q-1).clamp(min=0),(k-1).clamp(min=0)]
+        x=x*((q>0)&(k>0)).unsqueeze(-1)
+        p[:,i:j].add_(x.to(p))
+
