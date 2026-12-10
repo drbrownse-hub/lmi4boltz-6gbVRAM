@@ -37,6 +37,46 @@ from boltz.model.optim.ema import EMA
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
 
+
+# LMI_RECYCLE_CHUNK_PATCH
+def _lmi_recycle_pair_rows(z_init, z, z_norm, z_recycle):
+    import os
+
+    rows = max(1, int(os.environ.get(
+        "BOLTZ_RECYCLE_ROWS", "8"
+    )))
+
+    device = z_recycle.weight.device
+    n = z.shape[1]
+
+    assert z.device.type == "cpu"
+    assert z_init.device.type == "cpu"
+    assert z.shape == z_init.shape
+
+    result = None
+
+    for lo in range(0, n, rows):
+        hi = min(lo + rows, n)
+
+        previous = z[:, lo:hi].to(device)
+        initial = z_init[:, lo:hi].to(device)
+
+        block = initial + z_recycle(z_norm(previous))
+
+        if result is None:
+            result = torch.empty(
+                z.shape,
+                dtype=block.dtype,
+                device="cpu",
+            )
+
+        result[:, lo:hi].copy_(block)
+
+        del previous, initial, block
+
+    return result
+
+
 class Boltz2(LightningModule):
     """Boltz2 model."""
 
@@ -476,7 +516,13 @@ class Boltz2(LightningModule):
 
                         # Apply recycling - Is z_init or z correct here?
                         s = s_init + self.s_recycle(self.s_norm(s))
-                        z = z_init.cuda() + self.z_recycle(self.z_norm(z))
+                        if self.training or torch.is_grad_enabled():
+                            z = z_init.cuda() + self.z_recycle(self.z_norm(z))
+                        else:
+                            z = z.cpu()
+                            z = _lmi_recycle_pair_rows(
+                                z_init, z, self.z_norm, self.z_recycle
+                            ).to(s.device)
 
                         # Compute pairwise stack
                         if self.use_templates:
