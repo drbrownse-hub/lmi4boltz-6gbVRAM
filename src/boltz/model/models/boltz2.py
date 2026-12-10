@@ -38,6 +38,8 @@ from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
 import boltz.model.layers.lmi_bulk_helpers as _bulk
 
+from boltz.model.layers import lmi_checkpoint as _lmi_ckpt
+
 
 
 # LMI_RECYCLE_CHUNK_PATCH
@@ -502,177 +504,207 @@ class Boltz2(LightningModule):
             # Compute pairwise mask
             mask = feats["token_pad_mask"].float()
             pair_mask = mask[:, :, None] * mask[:, None, :]
-            if self.run_trunk_and_structure:
-                for i in range(recycling_steps + 1):
-                    with torch.set_grad_enabled(
-                        self.training
-                        and self.structure_prediction_training
-                        and (i == recycling_steps)
-                    ):
-                        # Issue with unused parameters in autocast
-                        if (
+            _lmi_session = _lmi_ckpt.start(self, feats, {'recycling_steps': recycling_steps, 'num_sampling_steps': num_sampling_steps, 'diffusion_samples': diffusion_samples, 'max_parallel_samples': max_parallel_samples, 'run_confidence_sequentially': run_confidence_sequentially, 'chunk_size_transition_z': chunk_size_transition_z, 'chunk_size_transition_msa': chunk_size_transition_msa, 'chunk_size_outer_product': chunk_size_outer_product, 'chunk_size_tri_attn': chunk_size_tri_attn, 'triangle_mult_gate_nchunks': triangle_mult_gate_nchunks, 'chunk_size_threshold': chunk_size_threshold}, s_inputs, s_init, z_init)
+            if _lmi_session is not None and _lmi_session.resume_sample:
+                del s, z, s_inputs, s_init, z_init, mask, pair_mask
+                _bulk.phase(self, "confidence", feats["token_pad_mask"].device)
+                s_inputs, s, dict_out, z_container = _lmi_session.restore_sample(feats)
+            else:
+                if self.run_trunk_and_structure:
+                    for i in range(recycling_steps + 1):
+                        if _lmi_session is not None and i < _lmi_session.start_cycle:
+                            continue
+                        with torch.set_grad_enabled(
                             self.training
+                            and self.structure_prediction_training
                             and (i == recycling_steps)
-                            and torch.is_autocast_enabled()
                         ):
-                            torch.clear_autocast_cache()
-
-                        # Apply recycling - Is z_init or z correct here?
-                        s = s_init + self.s_recycle(self.s_norm(s))
-                        if self.training or torch.is_grad_enabled():
-                            z = z_init.cuda() + self.z_recycle(self.z_norm(z))
-                        else:
-                            z = z.cpu()
-                            z = _lmi_recycle_pair_rows(
-                                z_init, z, self.z_norm, self.z_recycle
-                            ).to(s.device)
-
-                        # Compute pairwise stack
-                        if self.use_templates:
-                            if self.is_template_compiled and not self.training:
-                                template_module = self.template_module._orig_mod  # noqa: SLF001
+                            # Issue with unused parameters in autocast
+                            if _lmi_session is not None and _lmi_session.has_layer(i):
+                                del s, z, s_inputs, s_init, z_init
+                                s, z = _lmi_session.restore_layer(i, feats)
+                                s_inputs, s_init, z_init = _lmi_ckpt.tree_unhost(_lmi_session.base)
+                                pairformer_module = self.pairformer_module._orig_mod if self.is_pairformer_compiled and not self.training else self.pairformer_module
                             else:
-                                template_module = self.template_module
+                                if (
+                                    self.training
+                                    and (i == recycling_steps)
+                                    and torch.is_autocast_enabled()
+                                ):
+                                    torch.clear_autocast_cache()
 
-                            #z = z + template_module(
-                            # LMI_TEMPLATE_AGGREGATION_PATCH
-                            if (isinstance(template_module, TemplateV2Module)
-                                    and not self.training and not torch.is_grad_enabled()):
-                                template_module(
-                                    z, feats, pair_mask, use_kernels=self.use_kernels,
-                                    accumulate_into=z,
-                                )
-                            else:
-                                z += template_module(
-                                    z, feats, pair_mask, use_kernels=self.use_kernels
-                                )
+                                # Apply recycling - Is z_init or z correct here?
+                                s = s_init + self.s_recycle(self.s_norm(s))
+                                if self.training or torch.is_grad_enabled():
+                                    z = z_init.cuda() + self.z_recycle(self.z_norm(z))
+                                else:
+                                    z = z.cpu()
+                                    z = _lmi_recycle_pair_rows(
+                                        z_init, z, self.z_norm, self.z_recycle
+                                    ).to(s.device)
 
-                        if self.is_msa_compiled and not self.training:
-                            msa_module = self.msa_module._orig_mod  # noqa: SLF001
-                        else:
-                            msa_module = self.msa_module
+                                # Compute pairwise stack
+                                if self.use_templates:
+                                    if self.is_template_compiled and not self.training:
+                                        template_module = self.template_module._orig_mod  # noqa: SLF001
+                                    else:
+                                        template_module = self.template_module
 
-                        feats["msa"] = feats["msa"].cuda()
-                        feats["msa_paired"] = feats["msa_paired"].cuda()
-                        feats["has_deletion"] = feats["has_deletion"].cuda()
-                        feats["deletion_value"] = feats["deletion_value"].cuda()
+                                    #z = z + template_module(
+                                    # LMI_TEMPLATE_AGGREGATION_PATCH
+                                    if (isinstance(template_module, TemplateV2Module)
+                                            and not self.training and not torch.is_grad_enabled()):
+                                        template_module(
+                                            z, feats, pair_mask, use_kernels=self.use_kernels,
+                                            accumulate_into=z,
+                                        )
+                                    else:
+                                        z += template_module(
+                                            z, feats, pair_mask, use_kernels=self.use_kernels
+                                        )
+
+                                if self.is_msa_compiled and not self.training:
+                                    msa_module = self.msa_module._orig_mod  # noqa: SLF001
+                                else:
+                                    msa_module = self.msa_module
+
+                                feats["msa"] = feats["msa"].cuda()
+                                feats["msa_paired"] = feats["msa_paired"].cuda()
+                                feats["has_deletion"] = feats["has_deletion"].cuda()
+                                feats["deletion_value"] = feats["deletion_value"].cuda()
                         
-                        #z = z + msa_module(
-                        #    z, s_inputs, feats, use_kernels=self.use_kernels
-                        #)
-                        z_orig = z.cpu()
-                        z = msa_module(
-                            z, s_inputs, feats, use_kernels=self.use_kernels,
-                            chunk_size_transition_z=chunk_size_transition_z, 
-                            chunk_size_transition_msa=chunk_size_transition_msa, 
-                            chunk_size_outer_product=chunk_size_outer_product, 
-                            chunk_size_tri_attn=chunk_size_tri_attn,
-                            triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
-                            chunk_size_threshold=chunk_size_threshold
-                        )
-                        if _bulk.active(self,z):
-                            _bulk.add_host(z,z_orig)
-                        else:
-                            z += z_orig.cuda()
+                                #z = z + msa_module(
+                                #    z, s_inputs, feats, use_kernels=self.use_kernels
+                                #)
+                                z_orig = z.cpu()
+                                z = msa_module(
+                                    z, s_inputs, feats, use_kernels=self.use_kernels,
+                                    chunk_size_transition_z=chunk_size_transition_z, 
+                                    chunk_size_transition_msa=chunk_size_transition_msa, 
+                                    chunk_size_outer_product=chunk_size_outer_product, 
+                                    chunk_size_tri_attn=chunk_size_tri_attn,
+                                    triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
+                                    chunk_size_threshold=chunk_size_threshold
+                                )
+                                if _bulk.active(self,z):
+                                    _bulk.add_host(z,z_orig)
+                                else:
+                                    z += z_orig.cuda()
 
-                        # Revert to uncompiled version for validation
-                        if self.is_pairformer_compiled and not self.training:
-                            pairformer_module = self.pairformer_module._orig_mod  # noqa: SLF001
-                        else:
-                            pairformer_module = self.pairformer_module
+                                # Revert to uncompiled version for validation
+                                if self.is_pairformer_compiled and not self.training:
+                                    pairformer_module = self.pairformer_module._orig_mod  # noqa: SLF001
+                                else:
+                                    pairformer_module = self.pairformer_module
 
-                        s, z = pairformer_module(
-                            s,
-                            z,
-                            mask=mask,
-                            pair_mask=pair_mask,
-                            use_kernels=self.use_kernels,
-                            chunk_size_transition_z=chunk_size_transition_z, 
-                            chunk_size_tri_attn=chunk_size_tri_attn,
-                            triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
-                            chunk_size_threshold=chunk_size_threshold
-                        )
+                            if _lmi_session is None:
+                                s, z = pairformer_module(
+                                    s,
+                                    z,
+                                    mask=mask,
+                                    pair_mask=pair_mask,
+                                    use_kernels=self.use_kernels,
+                                    chunk_size_transition_z=chunk_size_transition_z, 
+                                    chunk_size_tri_attn=chunk_size_tri_attn,
+                                    triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
+                                    chunk_size_threshold=chunk_size_threshold
+                                )
+                            else:
+                                with _lmi_session.pairformer(i, feats):
+                                    s, z = pairformer_module(
+                                        s,
+                                        z,
+                                        mask=mask,
+                                        pair_mask=pair_mask,
+                                        use_kernels=self.use_kernels,
+                                        chunk_size_transition_z=chunk_size_transition_z, 
+                                        chunk_size_tri_attn=chunk_size_tri_attn,
+                                        triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
+                                        chunk_size_threshold=chunk_size_threshold
+                                    )
 
-            pdistogram = _bulk.distogram(self.distogram_module,z)
-            dict_out = {
-                "pdistogram": pdistogram,
-                "s": s.cpu(),
-                "z": z.cpu(),
-            }
-            
-            del mask, pair_mask, pdistogram
-            dict_out["pdistogram"] = dict_out["pdistogram"].cpu()
-            feats["atom_to_token"] = feats["atom_to_token"].cuda()
-            feats["ref_element"] = feats["ref_element"].cuda()
-            feats["ref_atom_name_chars"] = feats["ref_atom_name_chars"].cuda()
-
-            if (
-                self.run_trunk_and_structure
-                and ((not self.training) or self.confidence_prediction)
-                and (not self.skip_run_structure)
-            ):
-                if self.checkpoint_diffusion_conditioning and self.training:
-                    # TODO decide whether this should be with bf16 or not
-                    q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
-                        torch.utils.checkpoint.checkpoint(
-                            self.diffusion_conditioning,
-                            s,
-                            z,
-                            #relative_position_encoding,
-                            {"key": self.rel_pos(feats)},
-                            feats,
-                        )
-                    )
-                else:
-                    _bulk.phase(self,"condition",s.device)
-                    if _bulk.active(self,z):
-                        z_container = {"key": z.cpu()}
-                        del z
-                        relative_position_encoding = {"key": _bulk.relpos_cpu(self.rel_pos,feats)}
-                    else:
-                        relative_position_encoding = {"key": self.rel_pos(feats)}
-                        z_container = {"key": z}
-                        del z
-                    q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
-                        self.diffusion_conditioning(
-                            s_trunk=s,
-                            #z_trunk=z,
-                            z_trunk=z_container,
-                            relative_position_encoding=relative_position_encoding,
-                            feats=feats,
-                        )
-                    )
-                    del relative_position_encoding
-                
-                feats["ref_element"] = feats["ref_element"].cpu()
-                feats["ref_atom_name_chars"] = feats["ref_atom_name_chars"].cpu()
-
-                diffusion_conditioning = {
-                    "q": q,
-                    "c": c,
-                    "to_keys": to_keys,
-                    "atom_enc_bias": atom_enc_bias,
-                    "atom_dec_bias": atom_dec_bias,
-                    "token_trans_bias": token_trans_bias,
+                pdistogram = _bulk.distogram(self.distogram_module,z)
+                dict_out = {
+                    "pdistogram": pdistogram,
+                    "s": s.cpu(),
+                    "z": z.cpu(),
                 }
-                del q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
+            
+                del mask, pair_mask, pdistogram
+                dict_out["pdistogram"] = dict_out["pdistogram"].cpu()
+                feats["atom_to_token"] = feats["atom_to_token"].cuda()
+                feats["ref_element"] = feats["ref_element"].cuda()
+                feats["ref_atom_name_chars"] = feats["ref_atom_name_chars"].cuda()
 
-                with torch.autocast("cuda", enabled=False):
-                    _bulk.phase(self,"sample",s.device)
-                    struct_out = self.structure_module.sample(s_trunk=s.float(),s_inputs=s_inputs.float(),feats=feats,num_sampling_steps=num_sampling_steps,atom_mask=feats["atom_pad_mask"].float(),multiplicity=diffusion_samples,max_parallel_samples=max_parallel_samples,steering_args=self.steering_args,diffusion_conditioning=diffusion_conditioning)
-                    dict_out.update(struct_out)
+                if (
+                    self.run_trunk_and_structure
+                    and ((not self.training) or self.confidence_prediction)
+                    and (not self.skip_run_structure)
+                ):
+                    if self.checkpoint_diffusion_conditioning and self.training:
+                        # TODO decide whether this should be with bf16 or not
+                        q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
+                            torch.utils.checkpoint.checkpoint(
+                                self.diffusion_conditioning,
+                                s,
+                                z,
+                                #relative_position_encoding,
+                                {"key": self.rel_pos(feats)},
+                                feats,
+                            )
+                        )
+                    else:
+                        _bulk.phase(self,"condition",s.device)
+                        if _bulk.active(self,z):
+                            z_container = {"key": z.cpu()}
+                            del z
+                            relative_position_encoding = {"key": _bulk.relpos_cpu(self.rel_pos,feats)}
+                        else:
+                            relative_position_encoding = {"key": self.rel_pos(feats)}
+                            z_container = {"key": z}
+                            del z
+                        q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
+                            self.diffusion_conditioning(
+                                s_trunk=s,
+                                #z_trunk=z,
+                                z_trunk=z_container,
+                                relative_position_encoding=relative_position_encoding,
+                                feats=feats,
+                            )
+                        )
+                        del relative_position_encoding
+                
+                    feats["ref_element"] = feats["ref_element"].cpu()
+                    feats["ref_atom_name_chars"] = feats["ref_atom_name_chars"].cpu()
 
-                for k, v in dict_out.items():
-                    try:
-                        dict_out[k] = v.cpu()
-                    except AttributeError:
-                        continue
+                    diffusion_conditioning = {
+                        "q": q,
+                        "c": c,
+                        "to_keys": to_keys,
+                        "atom_enc_bias": atom_enc_bias,
+                        "atom_dec_bias": atom_dec_bias,
+                        "token_trans_bias": token_trans_bias,
+                    }
+                    del q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
 
-                del diffusion_conditioning
+                    with torch.autocast("cuda", enabled=False):
+                        _bulk.phase(self,"sample",s.device)
+                        struct_out = self.structure_module.sample(s_trunk=s.float(),s_inputs=s_inputs.float(),feats=feats,num_sampling_steps=num_sampling_steps,atom_mask=feats["atom_pad_mask"].float(),multiplicity=diffusion_samples,max_parallel_samples=max_parallel_samples,steering_args=self.steering_args,diffusion_conditioning=diffusion_conditioning)
+                        dict_out.update(struct_out)
 
-                if self.predict_bfactor:
-                    pbfactor = self.bfactor_module(s)
-                    dict_out["pbfactor"] = pbfactor
+                    for k, v in dict_out.items():
+                        try:
+                            dict_out[k] = v.cpu()
+                        except AttributeError:
+                            continue
+
+                    del diffusion_conditioning
+
+                    if self.predict_bfactor:
+                        pbfactor = self.bfactor_module(s)
+                        dict_out["pbfactor"] = pbfactor
+                    if _lmi_session is not None:
+                        _lmi_session.save_sample(s_inputs, s, dict_out, z_container, feats)
 
             if self.training and self.confidence_prediction:
                 assert len(feats["coords"].shape) == 4

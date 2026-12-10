@@ -28,6 +28,8 @@ from boltz.model.layers.lmi_tiled_triangle_attention import (
 
 import boltz.model.layers.lmi_bulk_helpers as _bulk
 
+from boltz.model.layers import lmi_checkpoint as _lmi_ckpt
+
 class PairformerLayer(nn.Module):
     """Pairformer module."""
 
@@ -224,7 +226,9 @@ class PairformerModule(nn.Module):
             chunk_size_tri_attn = None
             chunk_size_transition_z = None
 
-        for layer in self.layers:
+        for _lmi_idx, layer in enumerate(self.layers):
+            if _lmi_ckpt.skip_layer(_lmi_idx, len(self.layers)):
+                continue
             if self.activation_checkpointing and self.training:
                 s, z = torch.utils.checkpoint.checkpoint(
                     layer,
@@ -243,6 +247,7 @@ class PairformerModule(nn.Module):
                     chunk_size_tri_attn,
                     triangle_mult_gate_nchunks, 
                     use_kernels)
+            _lmi_ckpt.layer_done(_lmi_idx, len(self.layers), s, z)
         return s, z
 
 
