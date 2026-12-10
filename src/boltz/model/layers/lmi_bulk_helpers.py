@@ -1,0 +1,69 @@
+
+import os
+import torch
+
+def active(module, x, key="LMI_BULK_ROWS"):
+    return (not module.training and not torch.is_grad_enabled()
+            and int(os.getenv(key, "8")) > 0)
+
+def ranges(n, key="LMI_BULK_ROWS", default=8):
+    step = max(1, int(os.getenv(key, str(default))))
+    return ((i, min(i + step, n)) for i in range(0,n,step))
+
+def pwa(module, m, z, mask, heads):
+    # Each MSA sequence is independent; every query retains ALL key tokens.
+    if not active(module,z):
+        m.add_(module(m,z,mask,heads)); return
+    B,S,N,C = m.shape
+    H,D = module.num_heads,module.c_h
+    # Build small global weight blocks in CPU memory, once per head.
+    weights = None
+    for i,j in ranges(N):
+        zz = module.norm_z(z[:,i:j])
+        if heads:
+            ws=[]
+            for h in range(H):
+                b=(zz @ module.proj_z.weight[h:h+1].T).permute(0,3,1,2)
+                b += (1-mask[:,None,i:j]) * -module.inf
+                ws.append(b.softmax(-1).cpu())
+            w=torch.cat(ws,dim=1)
+        else:
+            b=module.proj_z(zz).permute(0,3,1,2)
+            b=b+(1-mask[:,None,i:j]) * -module.inf
+            w=b.softmax(-1).cpu()
+        if weights is None:
+            weights=torch.empty((B,H,N,N),dtype=w.dtype,device='cpu')
+        weights[:,:,i:j].copy_(w)
+        del zz,b,w
+    for a,b in ranges(S,"LMI_BULK_MSA_SEQS",16):
+        mm=module.norm_m(m[:,a:b])
+        # Do not mutate m until all its key tokens for this sequence block were read.
+        if heads:
+            vals=[(mm @ module.proj_m.weight[h*D:(h+1)*D].T).reshape(B,b-a,N,1,D).permute(0,3,1,2,4) for h in range(H)]
+        else:
+            vals=module.proj_m(mm).reshape(B,b-a,N,H,D).permute(0,3,1,2,4)
+        for i,j in ranges(N):
+            w=weights[:,:,i:j].to(m.device)
+            if heads:
+                out=None
+                for h in range(H):
+                    sl=slice(h*D,(h+1)*D)
+                    v=vals[h]
+                    g=(mm[:,:,i:j] @ module.proj_g.weight[sl].T).sigmoid()
+                    o=torch.einsum('bhij,bhsjd->bhsid',w[:,h:h+1],v)
+                    o=o.permute(0,2,3,1,4).reshape(B,b-a,j-i,D)
+                    o *= g
+                    term=o @ module.proj_o.weight[:,sl].T
+                    if out is None: out=term
+                    else: out += term
+                    del v,g,o,term
+            else:
+                v=vals
+                g=module.proj_g(mm[:,:,i:j]).sigmoid()
+                o=torch.einsum('bhij,bhsjd->bhsid',w,v).permute(0,2,3,1,4).reshape(B,b-a,j-i,H*D)
+                out=module.proj_o(g*o)
+                del v,g,o
+            m[:,a:b,i:j].add_(out)
+            del out,w
+        del mm,vals
+
