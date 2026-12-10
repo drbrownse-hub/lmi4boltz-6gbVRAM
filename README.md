@@ -10,7 +10,7 @@ Is it practical? Not really. But I did have a use case for it, so maybe you will
 
 Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD of 0.61–0.77 Å after matching chains. The MSA settings differed: locally I capped the MSA at 512 sequences and subsampled to 256, while the Tamarind MSA contained about 15,200 sequences.
 
-The project is AI-written. I will try to compensate for it with testing, gradual commits, and extensive documentation.
+# The project is AI-written. I will try to compensate for it with testing, gradual commits, and extensive documentation.
 
 At present (10 December 2026), this is still unoptimized, as I was more concerned with making it work than with making it work as fast as possible. I will focus on optimizing inference next, hopefully achieving larger speeds.
 
