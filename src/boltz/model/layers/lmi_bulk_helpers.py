@@ -122,3 +122,13 @@ def pair_attention(module,s,z,mask,k_in):
     return torch.cat([module(s=s[:,i:j],z=z[:,i:j].float(),mask=mask,k_in=k_in)
         for i,j in ranges(s.shape[1],"LMI_BULK_ATTN_ROWS",32)],dim=1)
 
+def distogram(module,z):
+    if not active(module,z): return module(z)
+    out=None
+    for i,j in ranges(z.shape[1]):
+        x=module.distogram(z[:,i:j]+z[:,:,i:j].transpose(1,2))
+        x=x.reshape(z.shape[0],j-i,z.shape[2],module.num_distograms,module.num_bins)
+        if out is None: out=torch.empty((z.shape[0],z.shape[1],*x.shape[2:]),dtype=x.dtype,device='cpu')
+        out[:,i:j].copy_(x)
+    return out
+

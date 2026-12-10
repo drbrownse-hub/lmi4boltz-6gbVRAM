@@ -592,7 +592,7 @@ class Boltz2(LightningModule):
                             chunk_size_threshold=chunk_size_threshold
                         )
 
-            pdistogram = self.distogram_module(z)
+            pdistogram = _bulk.distogram(self.distogram_module,z)
             dict_out = {
                 "pdistogram": pdistogram,
                 "s": s.cpu(),
