@@ -127,7 +127,7 @@ class PairformerLayer(nn.Module):
             )
 
         #z = z + self.transition_z(z)
-        z += self.transition_z(z, chunk_size_transition_z)
+        _lmi_transition_add_rows(z, self.transition_z, chunk_size_transition_z)
 
         # Compute sequence stack
         with torch.autocast("cuda", enabled=False):
@@ -330,7 +330,7 @@ class PairformerNoSeqLayer(nn.Module):
             )
 
         #z = z + self.transition_z(z)
-        z += self.transition_z(z, chunk_size_transition_z)
+        _lmi_transition_add_rows(z, self.transition_z, chunk_size_transition_z)
         return z
 
 
@@ -398,3 +398,26 @@ class PairformerNoSeqModule(nn.Module):
                     use_kernels=use_kernels,
                 )
         return z
+
+
+
+# LMI_TRANSITION_ROWS_PATCH
+def _lmi_transition_add_rows(z, transition, chunk_size=None):
+    import os
+    import torch
+
+    rows = int(os.environ.get("BOLTZ_TRANSITION_ROWS", "8"))
+    min_tokens = int(os.environ.get("BOLTZ_TRANSITION_MIN_TOKENS", "128"))
+    if (transition.training or torch.is_grad_enabled()
+            or rows <= 0 or min_tokens <= 0 or z.ndim < 3
+            or z.shape[-3] < min_tokens):
+        z.add_(transition(z, chunk_size))
+        return z
+
+    # Every MLP output depends only on the channel vector of one pair.
+    # Keep the original hidden-channel chunk size and autocast context.
+    for lo in range(0, z.shape[-3], rows):
+        block = z[..., lo:lo + rows, :, :]
+        block.add_(transition(block, chunk_size))
+    return z
+
