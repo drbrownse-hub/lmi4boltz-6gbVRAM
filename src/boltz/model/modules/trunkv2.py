@@ -969,7 +969,7 @@ class MSALayer(nn.Module):
         _bulk.msa_transition(self.msa_transition,m,chunk_size_transition_msa)
 
         #z = z + self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
-        z += self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
+        _bulk.opm(self.outer_product_mean,z,m,msa_mask,chunk_size_outer_product)
 
         # Compute pairwise stack
         z = self.pairformer_layer(

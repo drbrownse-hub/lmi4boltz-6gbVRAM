@@ -73,3 +73,43 @@ def msa_transition(module,m,chunk):
     for a,b in ranges(m.shape[1],"LMI_BULK_MSA_SEQS",16):
         m[:,a:b].add_(module(m[:,a:b],chunk))
 
+def opm(module,z,m,mask,chunk):
+    if not active(module,z):
+        z.add_(module(m,mask,chunk)); return
+    B,S,N,C=m.shape; H=module.c_hidden
+    # Project in sequence blocks, then keep the two operands on host.
+    aa=bb=None
+    for l,r in ranges(S,"LMI_BULK_MSA_SEQS",16):
+        mm=module.norm(m[:,l:r]); mk=mask[:,l:r].unsqueeze(-1).to(m)
+        a=module.proj_a(mm)*mk; b=module.proj_b(mm)*mk
+        if aa is None:
+            aa=torch.empty((B,S,N,H),dtype=a.dtype,device='cpu')
+            bb=torch.empty_like(aa)
+            normdtype=mm.dtype
+        aa[:,l:r].copy_(a); bb[:,l:r].copy_(b)
+        del mm,mk,a,b
+    # Retain ALL MSA sequences in each contraction; reduce denominator in same 64-sequence groups.
+    mk=mask.to(m).unsqueeze(-1)
+    for i,j in ranges(N):
+        for k,l in ranges(N,"LMI_BULK_OPM_COLS",512):
+            a=aa[:,:,i:j].to(m.device); b=bb[:,:,k:l].to(m.device)
+            den=None
+            if chunk is not None:
+                for t in range(0,S,64):
+                    q=(mk[:,t:t+64,i:j,None,:]*mk[:,t:t+64,None,k:l,:]).sum(1)
+                    if den is None: den=q
+                    else: den += q
+                den=den.clamp(min=1)
+                out=None
+                for h in range(0,H,chunk):
+                    v=torch.einsum('bsic,bsjd->bijcd',a[...,h:h+chunk],b).flatten(-2)/den
+                    v=v.to(normdtype) @ module.proj_o.weight[:,h*H:min(h+chunk,H)*H].T
+                    out=v if out is None else out+v
+                out=out+module.proj_o.bias
+            else:
+                den=(mk[:,:,i:j,None,:]*mk[:,:,None,k:l,:]).sum(1).clamp(min=1)
+                v=torch.einsum('bsic,bsjd->bijcd',a.float(),b.float()).flatten(-2)/den
+                out=module.proj_o(v.to(normdtype))
+            z[:,i:j,k:l].add_(out)
+            del a,b,den,v,out
+
