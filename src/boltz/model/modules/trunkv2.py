@@ -31,7 +31,7 @@ class ContactConditioning(nn.Module):
         self.cutoff_min = cutoff_min
         self.cutoff_max = cutoff_max
 
-    def forward(self, feats):
+    def _forward_full(self, feats):
         assert const.contact_conditioning_info["UNSPECIFIED"] == 0
         assert const.contact_conditioning_info["UNSELECTED"] == 1
         contact_conditioning = feats["contact_conditioning"][:, :, :, 2:]
@@ -63,6 +63,49 @@ class ContactConditioning(nn.Module):
             + self.encoding_unselected * feats["contact_conditioning"][:, :, :, 1:2]
         )
         return contact_conditioning
+
+
+    # LMI_CONTACT_CHUNK_PATCH
+    def forward(self, feats, accumulate_into=None):
+        import os
+
+        if (
+            self.training
+            or torch.is_grad_enabled()
+            or accumulate_into is None
+        ):
+            result = self._forward_full(feats)
+
+            if accumulate_into is not None:
+                accumulate_into.add_(result)
+                return accumulate_into
+
+            return result
+
+        rows = max(1, int(os.environ.get(
+            "BOLTZ_CONTACT_ROWS", "8"
+        )))
+
+        n = feats["contact_threshold"].shape[1]
+
+        for lo in range(0, n, rows):
+            hi = min(lo + rows, n)
+
+            block_feats = {
+                "contact_conditioning":
+                    feats["contact_conditioning"][:, lo:hi],
+                "contact_threshold":
+                    feats["contact_threshold"][:, lo:hi],
+            }
+
+            block = self._forward_full(block_feats)
+
+            accumulate_into[:, lo:hi].add_(block)
+
+            del block, block_feats
+
+        return accumulate_into
+
 
 
 class InputEmbedder(nn.Module):

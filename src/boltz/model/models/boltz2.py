@@ -447,7 +447,7 @@ class Boltz2(LightningModule):
                 #Changes precision compared to original
 
             #z_init = z_init + self.contact_conditioning(feats)
-            z_init += self.contact_conditioning(feats)
+            self.contact_conditioning(feats, accumulate_into=z_init)  # LMI_CONTACT_CHUNK_PATCH
             feats['contact_conditioning'] = feats['contact_conditioning'].cpu()
             feats['contact_threshold'] = feats['contact_threshold'].cpu()
 
