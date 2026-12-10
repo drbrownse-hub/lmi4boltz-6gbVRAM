@@ -113,3 +113,12 @@ def opm(module,z,m,mask,chunk):
             z[:,i:j,k:l].add_(out)
             del a,b,den,v,out
 
+def add_host(z,other):
+    for i,j in ranges(z.shape[1]): z[:,i:j].add_(other[:,i:j].to(z.device))
+
+def pair_attention(module,s,z,mask,k_in):
+    if not active(module,z): return module(s=s,z=z.float(),mask=mask,k_in=k_in)
+    # Use v2 original forward with rectangular query/key domains.
+    return torch.cat([module(s=s[:,i:j],z=z[:,i:j].float(),mask=mask,k_in=k_in)
+        for i,j in ranges(s.shape[1],"LMI_BULK_ATTN_ROWS",32)],dim=1)
+

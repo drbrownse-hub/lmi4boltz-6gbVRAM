@@ -36,6 +36,8 @@ from boltz.model.modules.trunkv2 import (
 from boltz.model.optim.ema import EMA
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 
 # LMI_RECYCLE_CHUNK_PATCH
@@ -567,7 +569,10 @@ class Boltz2(LightningModule):
                             triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
                             chunk_size_threshold=chunk_size_threshold
                         )
-                        z += z_orig.cuda()
+                        if _bulk.active(self,z):
+                            _bulk.add_host(z,z_orig)
+                        else:
+                            z += z_orig.cuda()
 
                         # Revert to uncompiled version for validation
                         if self.is_pairformer_compiled and not self.training:
@@ -1391,3 +1396,5 @@ class Boltz2(LightningModule):
 
         """
         return [EMA(self.ema_decay)] if self.use_ema else []
+
+# LMI_BULK_TRUNK
