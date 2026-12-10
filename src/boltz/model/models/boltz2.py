@@ -623,9 +623,14 @@ class Boltz2(LightningModule):
                         )
                     )
                 else:
-                    relative_position_encoding = {"key": self.rel_pos(feats)}
-                    z_container = {"key": z}
-                    del z
+                    if _bulk.active(self,z):
+                        z_container = {"key": z.cpu()}
+                        del z
+                        relative_position_encoding = {"key": _bulk.relpos_cpu(self.rel_pos,feats)}
+                    else:
+                        relative_position_encoding = {"key": self.rel_pos(feats)}
+                        z_container = {"key": z}
+                        del z
                     q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
                         self.diffusion_conditioning(
                             s_trunk=s,
@@ -1398,3 +1403,5 @@ class Boltz2(LightningModule):
         return [EMA(self.ema_decay)] if self.use_ema else []
 
 # LMI_BULK_TRUNK
+
+# LMI_BULK_DIFFUSION

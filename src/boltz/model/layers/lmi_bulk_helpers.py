@@ -132,3 +132,30 @@ def distogram(module,z):
         out[:,i:j].copy_(x)
     return out
 
+def relpos_cpu(module,feats):
+    n=feats['asym_id'].shape[1]; out=None
+    for i,j in ranges(n):
+        x=module._forward_rows(feats,i,j)
+        if out is None: out=torch.empty((x.shape[0],n,n,x.shape[-1]),dtype=x.dtype,device='cpu')
+        out[:,i:j].copy_(x)
+    return out
+
+def condition_rows(module,ztr,rel):
+    device=next(module.parameters()).device
+    n=ztr['key'].shape[1]; out=None
+    for i,j in ranges(n):
+        x=module({'key':ztr['key'][:,i:j].to(device)}, {'key':rel['key'][:,i:j].to(device)})
+        if out is None: out=torch.empty((x.shape[0],n,n,x.shape[-1]),dtype=x.dtype,device='cpu')
+        out[:,i:j].copy_(x)
+    rel.pop('key'); ztr['key']=ztr['key'].cpu()
+    return out.to(device)
+
+def bias_cpu(layers,z):
+    # Keep FP32, as in original diffusion conditioning.
+    n=z.shape[1]; out=None
+    for i,j in ranges(n):
+        b=torch.cat([layer(z[:,i:j]).float() for layer in layers],dim=-1)
+        if out is None: out=torch.empty((b.shape[0],n,n,b.shape[-1]),dtype=b.dtype,device='cpu')
+        out[:,i:j].copy_(b)
+    return out
+
