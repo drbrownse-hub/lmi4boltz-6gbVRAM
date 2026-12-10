@@ -463,6 +463,7 @@ class Boltz2(LightningModule):
         with torch.set_grad_enabled(
             self.training and self.structure_prediction_training
         ):
+            _bulk.phase(self,"trunk",feats["token_pad_mask"].device)
             s_inputs = self.input_embedder(feats)
             for key in ["atom_to_token", "ref_atom_name_chars", 
                         "ref_element", "atom_resolved_mask", "coords"]:
@@ -623,6 +624,7 @@ class Boltz2(LightningModule):
                         )
                     )
                 else:
+                    _bulk.phase(self,"condition",s.device)
                     if _bulk.active(self,z):
                         z_container = {"key": z.cpu()}
                         del z
@@ -656,17 +658,8 @@ class Boltz2(LightningModule):
                 del q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
 
                 with torch.autocast("cuda", enabled=False):
-                    struct_out = self.structure_module.sample(
-                        s_trunk=s.float(),
-                        s_inputs=s_inputs.float(),
-                        feats=feats,
-                        num_sampling_steps=num_sampling_steps,
-                        atom_mask=feats["atom_pad_mask"].float(),
-                        multiplicity=diffusion_samples,
-                        max_parallel_samples=max_parallel_samples,
-                        steering_args=self.steering_args,
-                        diffusion_conditioning=diffusion_conditioning,
-                    )
+                    _bulk.phase(self,"sample",s.device)
+                    struct_out = self.structure_module.sample(s_trunk=s.float(),s_inputs=s_inputs.float(),feats=feats,num_sampling_steps=num_sampling_steps,atom_mask=feats["atom_pad_mask"].float(),multiplicity=diffusion_samples,max_parallel_samples=max_parallel_samples,steering_args=self.steering_args,diffusion_conditioning=diffusion_conditioning)
                     dict_out.update(struct_out)
 
                 for k, v in dict_out.items():
@@ -717,6 +710,7 @@ class Boltz2(LightningModule):
                 assert len(feats["coords"].shape) == 3
 
         if self.confidence_prediction:
+            _bulk.phase(self,"confidence",s.device)
             z = z_container.pop("key").cuda()
             dict_out.update(
                 self.confidence_module(
@@ -1405,3 +1399,5 @@ class Boltz2(LightningModule):
 # LMI_BULK_TRUNK
 
 # LMI_BULK_DIFFUSION
+
+# LMI_BULK_RESIDENCY

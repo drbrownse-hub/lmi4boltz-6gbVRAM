@@ -200,3 +200,27 @@ def confidence_dist_add(z,embed,d,boundaries):
         bins=(d[:,i:j].unsqueeze(-1)>boundaries).sum(-1).long()
         z[:,i:j].add_(embed(bins))
 
+def phase(model,name,device):
+    # Single-GPU inference only. Keep complete original weights, moving
+    # whole inactive modules, not parameters currently executing.
+    if model.training or torch.is_grad_enabled() or os.getenv('LMI_BULK_RESIDENCY','0')!='1': return
+    if getattr(model,'affinity_prediction',False): return
+    torch.clear_autocast_cache()
+    groups={
+      'trunk':['input_embedder','s_init','z_init_1','z_init_2','token_bonds','token_bonds_type','contact_conditioning','s_norm','z_norm','s_recycle','z_recycle','template_module','msa_module','pairformer_module','distogram_module'],
+      'condition':['diffusion_conditioning'],
+      'sample':['structure_module'],
+      'confidence':['confidence_module'],
+    }
+    # Keep rel_pos and optional B-factor head resident; they have shared call sites.
+    for group,names in groups.items():
+        if group!=name:
+            for k in names:
+                m=getattr(model,k,None)
+                if isinstance(m,torch.nn.Module): m.to('cpu')
+    for k in groups[name]:
+        m=getattr(model,k,None)
+        if isinstance(m,torch.nn.Module): m.to(device)
+    torch.clear_autocast_cache()
+    if torch.cuda.is_available(): torch.cuda.empty_cache()
+    print('[lmi-bulk] phase',name,flush=True)
