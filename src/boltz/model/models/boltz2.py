@@ -532,9 +532,17 @@ class Boltz2(LightningModule):
                                 template_module = self.template_module
 
                             #z = z + template_module(
-                            z += template_module(
-                                z, feats, pair_mask, use_kernels=self.use_kernels
-                            )
+                            # LMI_TEMPLATE_AGGREGATION_PATCH
+                            if (isinstance(template_module, TemplateV2Module)
+                                    and not self.training and not torch.is_grad_enabled()):
+                                template_module(
+                                    z, feats, pair_mask, use_kernels=self.use_kernels,
+                                    accumulate_into=z,
+                                )
+                            else:
+                                z += template_module(
+                                    z, feats, pair_mask, use_kernels=self.use_kernels
+                                )
 
                         if self.is_msa_compiled and not self.training:
                             msa_module = self.msa_module._orig_mod  # noqa: SLF001

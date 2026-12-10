@@ -553,16 +553,20 @@ class TemplateV2Module(nn.Module):
 
 
     # LMI_TEMPLATE_CHUNK_PATCH
-    def forward(self, z, feats, pair_mask, use_kernels=False):
+    def forward(self, z, feats, pair_mask, use_kernels=False, accumulate_into=None):
         import os
 
         rows = int(os.environ.get("BOLTZ_TEMPLATE_ROWS", "8"))
 
         if self.training or torch.is_grad_enabled() or rows <= 0:
-            return self._forward_full(
+            update = self._forward_full(
                 z, feats, pair_mask,
                 use_kernels=use_kernels,
             )
+            if accumulate_into is not None:
+                accumulate_into.add_(update)
+                return accumulate_into
+            return update
 
         res_type = feats["template_restype"]
         frame_rot = feats["template_frame_rot"]
@@ -690,17 +694,12 @@ class TemplateV2Module(nn.Module):
 
         v = v.view(B * T, *v.shape[2:])
         v = v + self.pairformer(v, pair_mask, use_kernels=use_kernels)
-        v = self.v_norm(v)
         v = v.view(B, T, *v.shape[1:])
-
-        # Aggregate templates
-        template_mask = template_mask[:, :, None, None, None]
-        num_templates = num_templates[:, None, None, None]
-        u = (v * template_mask).sum(dim=1) / num_templates.to(v)
-
-        # Compute output projection
-        u = self.u_proj(self.relu(u))
-        return u
+        return _lmi_template_aggregate_rows(
+            self, v, template_mask, num_templates,
+            accumulate_into=accumulate_into,
+            rows=max(1, int(os.environ.get("BOLTZ_TEMPLATE_AGG_ROWS", "8"))),
+        )
 
 
 
@@ -1049,3 +1048,33 @@ class DistogramModule(nn.Module):
         return self.distogram(z).reshape(
             z.shape[0], z.shape[1], z.shape[2], self.num_distograms, self.num_bins
         )
+
+
+# LMI_TEMPLATE_AGGREGATION_PATCH
+def _lmi_template_aggregate_rows(module, v, template_mask, num_templates,
+                                 accumulate_into=None, rows=8):
+    # v: [batch, templates, tokens, tokens, template_channels]
+    # template_mask: [batch, templates]; num_templates: [batch]
+    assert v.ndim == 5 and template_mask.shape == v.shape[:2]
+    assert num_templates.shape == v.shape[:1]
+    b, t, n, n2, c = v.shape
+    assert n == n2
+    mask = template_mask[:, :, None, None, None]
+    count = num_templates[:, None, None, None]
+    result = accumulate_into
+    for lo in range(0, n, max(1, rows)):
+        hi = min(n, lo + max(1, rows))
+        # Same normalization, template reduction, dtype promotion and projection
+        # as the original; no change to the order of the template-axis sum.
+        block = module.v_norm(v[:, :, lo:hi].reshape(b*t, hi-lo, n, c)).reshape(b, t, hi-lo, n, c)
+        u = (block * mask).sum(dim=1) / count.to(block)
+        update = module.u_proj(module.relu(u))
+        if result is None:
+            result = update.new_empty((b, n, n, update.shape[-1]))
+        if accumulate_into is None:
+            result[:, lo:hi].copy_(update)
+        else:
+            result[:, lo:hi].add_(update)
+        del block, u, update
+    return result
+
