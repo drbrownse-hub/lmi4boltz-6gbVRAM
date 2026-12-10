@@ -18,6 +18,10 @@ from boltz.model.layers.triangular_mult import (
 )
 
 
+from boltz.model.layers.lmi_tiled_triangle import (
+    tiled_enabled as _lmi_tiled_enabled, triangle_add_ as _lmi_triangle_add,
+)
+
 class PairformerLayer(nn.Module):
     """Pairformer module."""
 
@@ -79,12 +83,18 @@ class PairformerLayer(nn.Module):
         #z = z + dropout * self.tri_mul_out(
     
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_out, z, pair_mask, incoming=False)
+        else:
+            z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_mul_in(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_in, z, pair_mask, incoming=True)
+        else:
+            z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
@@ -270,12 +280,18 @@ class PairformerNoSeqLayer(nn.Module):
         #z = z + dropout * self.tri_mul_out(
 
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_out, z, pair_mask, incoming=False)
+        else:
+            z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_mul_in(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_in, z, pair_mask, incoming=True)
+        else:
+            z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
