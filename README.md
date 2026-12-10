@@ -1,3 +1,24 @@
+This is a fork of LMI4Boltz made for the absolute lowest end of the hardware spectrum.
+
+With aggressive offloading and breaking down computations into smaller chunks, I managed to model a 1,845-token system on an old RTX 3050 with 6 GB of VRAM using Boltz-2. The run finished in about 6 hours - 5 hours 47 minutes measured after tested restart, with about 15-20 minutes running before saving a checkpoint.
+
+It processes large pair, MSA, and attention tensors in smaller blocks, keeps selected intermediates in system RAM, and can move inactive model modules off the GPU between inference stages. It also adds optional CPU confidence scoring and checkpoint/resume support.
+
+Once they are ready, I will post benchmarks in full.
+
+Is it practical? Not really. But I did have a use case for it, so maybe you will too - not everyone has the hardware.
+
+Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD of 0.61–0.77 Å after matching chains. The MSA settings differed: locally I capped the MSA at 512 sequences and subsampled to 256, while the Tamarind MSA contained about 15,200 sequences.
+
+The project is AI-written. I will try to compensate for it with testing, gradual commits, and extensive documentation.
+
+At present (10 December 2026), this is still unoptimized, as I was more concerned with making it work than with making it work as fast as possible. I will focus on optimizing inference next, hopefully achieving larger speeds.
+
+
+
+
+# Below is original repo description.
+
 # Low Memory Inference for Boltz (LMI4Boltz)
 
 ## Overview
