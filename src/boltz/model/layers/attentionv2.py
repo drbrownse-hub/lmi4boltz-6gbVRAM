@@ -6,6 +6,8 @@ from torch import Tensor, nn
 
 import boltz.model.layers.initialize as init
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class AttentionPairBias(nn.Module):
     """Attention pair bias layer."""
@@ -84,6 +86,9 @@ class AttentionPairBias(nn.Module):
             The output sequence tensor.
 
         """
+        if _bulk.active(self,z) and (z.device != s.device or (self.compute_pair_bias and s.shape[1] > max(128,int(__import__("os").getenv("LMI_BULK_ATTN_ROWS","32"))))):
+            # Recursive calls operate on small query blocks and full keys.
+            return torch.cat([self.forward(s[:,i:j],z[:,i:j].to(s.device),mask,k_in,multiplicity) for i,j in _bulk.ranges(s.shape[1],"LMI_BULK_ATTN_ROWS",32)],dim=1)
         B = s.shape[0]
 
         # Compute projections
@@ -109,3 +114,5 @@ class AttentionPairBias(nn.Module):
         o = self.proj_o(g * o)
 
         return o
+
+# LMI_BULK_DIFFUSION
