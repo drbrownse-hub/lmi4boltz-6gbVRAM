@@ -1206,7 +1206,7 @@ class Boltz2(LightningModule):
 
         except RuntimeError as e:  # catch out of memory exceptions
             if "out of memory" in str(e):
-                print("| WARNING: ran out of memory, skipping batch")
+                raise  # DEBUG: expose CUDA OOM traceback
                 torch.cuda.empty_cache()
                 gc.collect()
                 return {"exception": True}
