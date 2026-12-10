@@ -437,7 +437,7 @@ class Boltz2(LightningModule):
             #relative_position_encoding = self.rel_pos(feats)
             #z_init = z_init + relative_position_encoding
             #z_init = z_init + self.token_bonds(feats["token_bonds"].float())
-            z_init += self.rel_pos(feats)
+            self.rel_pos(feats, accumulate_into=z_init)  # LMI_ROW_CHUNK_PATCH
             z_init += self.token_bonds(feats["token_bonds"].float())
             feats["token_bonds"] = feats["token_bonds"].cpu()            
             
