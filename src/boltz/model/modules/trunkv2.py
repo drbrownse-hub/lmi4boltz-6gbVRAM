@@ -17,6 +17,8 @@ from boltz.model.modules.encodersv2 import (
     FourierEmbedding,
 )
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class ContactConditioning(nn.Module):
     def __init__(self, token_z: int, cutoff_min: float, cutoff_max: float):
@@ -962,14 +964,12 @@ class MSALayer(nn.Module):
         #msa_dropout = get_dropout_mask(self.msa_dropout, m, self.training)
         #m = m + msa_dropout * self.pair_weighted_averaging(
         get_dropout_mask(self.msa_dropout, m, self.training)
-        m += self.pair_weighted_averaging(
-            m, z, token_mask, chunk_heads_pwa
-        )
+        _bulk.pwa(self.pair_weighted_averaging,m,z,token_mask,chunk_heads_pwa)
         #m = m + self.msa_transition(m, chunk_size_transition_msa)
-        m += self.msa_transition(m, chunk_size_transition_msa)
+        _bulk.msa_transition(self.msa_transition,m,chunk_size_transition_msa)
 
         #z = z + self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
-        z += self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
+        _bulk.opm(self.outer_product_mean,z,m,msa_mask,chunk_size_outer_product)
 
         # Compute pairwise stack
         z = self.pairformer_layer(
@@ -1078,3 +1078,5 @@ def _lmi_template_aggregate_rows(module, v, template_mask, num_templates,
         del block, u, update
     return result
 
+
+# LMI_BULK_TRUNK

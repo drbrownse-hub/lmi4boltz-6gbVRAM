@@ -26,6 +26,8 @@ from boltz.model.layers.lmi_tiled_triangle_attention import (
     attention_enabled as _lmi_attn_enabled, triangle_attention_add_ as _lmi_attn_add,
 )
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 class PairformerLayer(nn.Module):
     """Pairformer module."""
 
@@ -132,9 +134,7 @@ class PairformerLayer(nn.Module):
         # Compute sequence stack
         with torch.autocast("cuda", enabled=False):
             s_normed = self.pre_norm_s(s.float())
-            s = s.float() + self.attention(
-                s=s_normed, z=z.float(), mask=mask.float(), k_in=s_normed
-            )
+            s = s.float() + _bulk.pair_attention(self.attention,s_normed,z,mask.float(),s_normed)
             s = s + self.transition_s(s)
             s = self.s_post_norm(s)
 
@@ -421,3 +421,5 @@ def _lmi_transition_add_rows(z, transition, chunk_size=None):
         block.add_(transition(block, chunk_size))
     return z
 
+
+# LMI_BULK_TRUNK

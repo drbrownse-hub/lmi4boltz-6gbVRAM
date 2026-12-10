@@ -13,6 +13,8 @@ from boltz.model.layers.transition import Transition
 from boltz.model.modules.transformersv2 import AtomTransformer
 from boltz.model.modules.utils import LinearNoBias
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class FourierEmbedding(Module):
     """Algorithm 22."""
@@ -438,18 +440,14 @@ class AtomEncoder(Module):
                 s_to_c = torch.bmm(atom_to_token, s_to_c)
                 c = c + s_to_c.to(c)
 
-                atom_to_token_queries = atom_to_token.view(
-                    B, K, W, atom_to_token.shape[-1]
-                )
-                atom_to_token_keys = to_keys(atom_to_token)
-                z_to_p = self.z_to_p_trans(z.float())
-                z_to_p = torch.einsum(
-                    "bijd,bwki,bwlj->bwkld",
-                    z_to_p,
-                    atom_to_token_queries,
-                    atom_to_token_keys,
-                )
-                p = p + z_to_p.to(p)
+                if _bulk.active(self,z):
+                    _bulk.atom_pair_add(p,self.z_to_p_trans,z,atom_to_token,to_keys,W,H)
+                else:
+                    atom_to_token_queries = atom_to_token.view(B,K,W,atom_to_token.shape[-1])
+                    atom_to_token_keys = to_keys(atom_to_token)
+                    z_to_p = self.z_to_p_trans(z.float())
+                    z_to_p = torch.einsum("bijd,bwki,bwlj->bwkld",z_to_p,atom_to_token_queries,atom_to_token_keys)
+                    p = p + z_to_p.to(p)
 
             p = p + self.c_to_p_trans_q(c.view(B, K, W, 1, c.shape[-1]))
             p = p + self.c_to_p_trans_k(to_keys(c).view(B, K, 1, H, c.shape[-1]))
@@ -609,3 +607,5 @@ class AtomAttentionDecoder(Module):
 
         r_update = self.atom_feat_to_atom_pos_update(q)
         return r_update
+
+# LMI_BULK_DIFFUSION

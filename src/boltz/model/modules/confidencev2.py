@@ -15,6 +15,8 @@ from boltz.model.modules.trunkv2 import (
 )
 from boltz.model.modules.utils import LinearNoBias
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class ConfidenceModule(nn.Module):
     """Algorithm 31"""
@@ -180,9 +182,12 @@ class ConfidenceModule(nn.Module):
         #z = self.z_norm(z)
         #z = self.z_norm(z).to(z.dtype)
         #Probably unneccessary - above line keeps bfloat16 (is this duplicated by scope?)
-        l = self.z_norm(z)
-        z.copy_(l)
-        del l
+        if _bulk.active(self,z):
+            _bulk.norm_inplace(self.z_norm,z)
+        else:
+            l = self.z_norm(z)
+            z.copy_(l)
+            del l
 
         if self.add_z_input_to_z:
             #relative_position_encoding = self.rel_pos(feats)
@@ -190,13 +195,25 @@ class ConfidenceModule(nn.Module):
             #z = z + self.token_bonds(feats["token_bonds"].float())
             feats['contact_conditioning'] = feats['contact_conditioning'].cuda()
             feats['contact_threshold'] = feats['contact_threshold'].cuda()
-            z += self.rel_pos(feats)
-            z += self.token_bonds(feats["token_bonds"].cuda().float())
+            if _bulk.active(self,z):
+                self.rel_pos(feats,accumulate_into=z)
+            else:
+                z += self.rel_pos(feats)
+            if _bulk.active(self,z):
+                _bulk.project_add(z,self.token_bonds,feats["token_bonds"].float())
+            else:
+                z += self.token_bonds(feats["token_bonds"].cuda().float())
             if self.bond_type_feature:
                 #z = z + self.token_bonds_type(feats["type_bonds"].long())
-                z += self.token_bonds_type(feats["type_bonds"].cuda().long())
+                if _bulk.active(self,z):
+                    _bulk.project_add(z,self.token_bonds_type,feats["type_bonds"].long())
+                else:
+                    z += self.token_bonds_type(feats["type_bonds"].cuda().long())
             #z = z + self.contact_conditioning(feats)
-            z += self.contact_conditioning(feats)
+            if _bulk.active(self,z):
+                self.contact_conditioning(feats,accumulate_into=z)
+            else:
+                z += self.contact_conditioning(feats)
             feats['contact_conditioning'] = feats['contact_conditioning'].cpu()
             feats['contact_threshold'] = feats['contact_threshold'].cpu()
 
@@ -213,15 +230,16 @@ class ConfidenceModule(nn.Module):
         
         if self.add_s_to_z_prod:
             #z = z + self.s_to_z_prod_out(
-            z += self.s_to_z_prod_out(
-                self.s_to_z_prod_in1(s_inputs)[:, :, None, :]
-                * self.s_to_z_prod_in2(s_inputs)[:, None, :, :]
-            )
+            if _bulk.active(self,z):
+                _bulk.confidence_product(z,self,s_inputs)
+            else:
+                z += self.s_to_z_prod_out(self.s_to_z_prod_in1(s_inputs)[:, :, None, :] * self.s_to_z_prod_in2(s_inputs)[:, None, :, :])
 
         #z = z.repeat_interleave(multiplicity, 0)
-        l = z.repeat_interleave(multiplicity, 0)
-        z.copy_(l)
-        del l
+        if not _bulk.active(self,z) or multiplicity != 1:
+            l = z.repeat_interleave(multiplicity, 0)
+            z.copy_(l)
+            del l
         s_inputs = s_inputs.repeat_interleave(multiplicity, 0)
 
         token_to_rep_atom = feats["token_to_rep_atom"].cuda()
@@ -235,12 +253,15 @@ class ConfidenceModule(nn.Module):
         del token_to_rep_atom
         d = torch.cdist(x_pred_repr, x_pred_repr)
         del x_pred_repr
-        distogram = (d.unsqueeze(-1) > self.boundaries).sum(dim=-1).long()
-        d = d.cpu()
-        distogram = self.dist_bin_pairwise_embed(distogram)
-        #z = z + distogram
-        z += distogram
-        del distogram
+        if _bulk.active(self,z):
+            _bulk.confidence_dist_add(z,self.dist_bin_pairwise_embed,d,self.boundaries)
+            d = d.cpu()
+        else:
+            distogram = (d.unsqueeze(-1) > self.boundaries).sum(dim=-1).long()
+            d = d.cpu()
+            distogram = self.dist_bin_pairwise_embed(distogram)
+            z += distogram
+            del distogram
 
         mask = feats["token_pad_mask"].repeat_interleave(multiplicity, 0)
         pair_mask = mask[:, :, None] * mask[:, None, :]
@@ -268,17 +289,10 @@ class ConfidenceModule(nn.Module):
         feats["msa_paired"] = feats["msa_paired"].cuda()
         feats["has_deletion"] = feats["has_deletion"].cuda()
         feats["deletion_value"] = feats["deletion_value"].cuda()
-        out_dict.update(
-            self.confidence_heads(
-                s=s,
-                z=z,
-                x_pred=x_pred,
-                d=d.cuda(),
-                feats=feats,
-                multiplicity=multiplicity,
-                pred_distogram_logits=pred_distogram_logits.cuda(),
-            )
-        )
+        if _bulk.active(self,z) and __import__("os").getenv("LMI_BULK_CPU_HEADS","0")=="1":
+            out_dict.update(_bulk.confidence_heads_cpu(self.confidence_heads,s,z,x_pred,d,feats,multiplicity,pred_distogram_logits))
+        else:
+            out_dict.update(self.confidence_heads(s=s,z=z,x_pred=x_pred,d=d.cuda(),feats=feats,multiplicity=multiplicity,pred_distogram_logits=pred_distogram_logits.cuda()))
         return out_dict
 
 
@@ -527,15 +541,15 @@ class ConfidenceHeads(nn.Module):
         out_dict["pae"] = compute_aggregated_metric(pae_logits, end=32)
 
         try:
-            ptm, iptm, ligand_iptm, protein_iptm, pair_chains_iptm = compute_ptms(
-                pae_logits.cuda(), x_pred.cuda(), feats, multiplicity
-            )
+            ptm, iptm, ligand_iptm, protein_iptm, pair_chains_iptm = compute_ptms(pae_logits, x_pred.to(pae_logits.device), feats, multiplicity)
             out_dict["ptm"] = ptm
             out_dict["iptm"] = iptm
             out_dict["ligand_iptm"] = ligand_iptm
             out_dict["protein_iptm"] = protein_iptm
             out_dict["pair_chains_iptm"] = pair_chains_iptm
         except Exception as e:
+            if pae_logits.device.type == "cpu":
+                raise
             print(f"Error in compute_ptms: {e}")
             out_dict["ptm"] = torch.zeros_like(complex_plddt)
             out_dict["iptm"] = torch.zeros_like(complex_plddt)
@@ -544,3 +558,7 @@ class ConfidenceHeads(nn.Module):
             out_dict["pair_chains_iptm"] = torch.zeros_like(complex_plddt)
 
         return out_dict
+
+# LMI_BULK_CONFIDENCE
+
+# LMI_BULK_CPU_HEADS

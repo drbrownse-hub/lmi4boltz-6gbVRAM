@@ -36,6 +36,8 @@ from boltz.model.modules.trunkv2 import (
 from boltz.model.optim.ema import EMA
 from boltz.model.optim.scheduler import AlphaFoldLRScheduler
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 
 # LMI_RECYCLE_CHUNK_PATCH
@@ -461,6 +463,7 @@ class Boltz2(LightningModule):
         with torch.set_grad_enabled(
             self.training and self.structure_prediction_training
         ):
+            _bulk.phase(self,"trunk",feats["token_pad_mask"].device)
             s_inputs = self.input_embedder(feats)
             for key in ["atom_to_token", "ref_atom_name_chars", 
                         "ref_element", "atom_resolved_mask", "coords"]:
@@ -567,7 +570,10 @@ class Boltz2(LightningModule):
                             triangle_mult_gate_nchunks=triangle_mult_gate_nchunks,
                             chunk_size_threshold=chunk_size_threshold
                         )
-                        z += z_orig.cuda()
+                        if _bulk.active(self,z):
+                            _bulk.add_host(z,z_orig)
+                        else:
+                            z += z_orig.cuda()
 
                         # Revert to uncompiled version for validation
                         if self.is_pairformer_compiled and not self.training:
@@ -587,7 +593,7 @@ class Boltz2(LightningModule):
                             chunk_size_threshold=chunk_size_threshold
                         )
 
-            pdistogram = self.distogram_module(z)
+            pdistogram = _bulk.distogram(self.distogram_module,z)
             dict_out = {
                 "pdistogram": pdistogram,
                 "s": s.cpu(),
@@ -618,9 +624,15 @@ class Boltz2(LightningModule):
                         )
                     )
                 else:
-                    relative_position_encoding = {"key": self.rel_pos(feats)}
-                    z_container = {"key": z}
-                    del z
+                    _bulk.phase(self,"condition",s.device)
+                    if _bulk.active(self,z):
+                        z_container = {"key": z.cpu()}
+                        del z
+                        relative_position_encoding = {"key": _bulk.relpos_cpu(self.rel_pos,feats)}
+                    else:
+                        relative_position_encoding = {"key": self.rel_pos(feats)}
+                        z_container = {"key": z}
+                        del z
                     q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias = (
                         self.diffusion_conditioning(
                             s_trunk=s,
@@ -646,17 +658,8 @@ class Boltz2(LightningModule):
                 del q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
 
                 with torch.autocast("cuda", enabled=False):
-                    struct_out = self.structure_module.sample(
-                        s_trunk=s.float(),
-                        s_inputs=s_inputs.float(),
-                        feats=feats,
-                        num_sampling_steps=num_sampling_steps,
-                        atom_mask=feats["atom_pad_mask"].float(),
-                        multiplicity=diffusion_samples,
-                        max_parallel_samples=max_parallel_samples,
-                        steering_args=self.steering_args,
-                        diffusion_conditioning=diffusion_conditioning,
-                    )
+                    _bulk.phase(self,"sample",s.device)
+                    struct_out = self.structure_module.sample(s_trunk=s.float(),s_inputs=s_inputs.float(),feats=feats,num_sampling_steps=num_sampling_steps,atom_mask=feats["atom_pad_mask"].float(),multiplicity=diffusion_samples,max_parallel_samples=max_parallel_samples,steering_args=self.steering_args,diffusion_conditioning=diffusion_conditioning)
                     dict_out.update(struct_out)
 
                 for k, v in dict_out.items():
@@ -707,6 +710,7 @@ class Boltz2(LightningModule):
                 assert len(feats["coords"].shape) == 3
 
         if self.confidence_prediction:
+            _bulk.phase(self,"confidence",s.device)
             z = z_container.pop("key").cuda()
             dict_out.update(
                 self.confidence_module(
@@ -1391,3 +1395,9 @@ class Boltz2(LightningModule):
 
         """
         return [EMA(self.ema_decay)] if self.use_ema else []
+
+# LMI_BULK_TRUNK
+
+# LMI_BULK_DIFFUSION
+
+# LMI_BULK_RESIDENCY
