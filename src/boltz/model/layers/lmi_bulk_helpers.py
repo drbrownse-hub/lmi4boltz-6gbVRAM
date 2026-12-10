@@ -159,6 +159,12 @@ def bias_cpu(layers,z):
         out[:,i:j].copy_(b)
     return out
 
+def norm_inplace(norm,z):
+    for i,j in ranges(z.shape[1]): z[:,i:j].copy_(norm(z[:,i:j]))
+
+def project_add(z,module,x):
+    for i,j in ranges(z.shape[1]): z[:,i:j].add_(module(x[:,i:j].to(z.device)))
+
 def atom_pair_add(p,module,z,atom_to_token,to_keys,W,H):
     # The atom-token map is one-hot or all-zero for padding. Validate before
     # replacing the dense one-hot contraction by direct indexed gathering.
@@ -183,4 +189,14 @@ def atom_pair_add(p,module,z,atom_to_token,to_keys,W,H):
         x=zz[torch.arange(B)[:,None,None,None],(q-1).clamp(min=0),(k-1).clamp(min=0)]
         x=x*((q>0)&(k>0)).unsqueeze(-1)
         p[:,i:j].add_(x.to(p))
+
+def confidence_product(z,mod,s):
+    a=mod.s_to_z_prod_in1(s); b=mod.s_to_z_prod_in2(s)
+    for i,j in ranges(z.shape[1]):
+        z[:,i:j].add_(mod.s_to_z_prod_out(a[:,i:j,None,:]*b[:,None,:,:]))
+
+def confidence_dist_add(z,embed,d,boundaries):
+    for i,j in ranges(z.shape[1]):
+        bins=(d[:,i:j].unsqueeze(-1)>boundaries).sum(-1).long()
+        z[:,i:j].add_(embed(bins))
 
