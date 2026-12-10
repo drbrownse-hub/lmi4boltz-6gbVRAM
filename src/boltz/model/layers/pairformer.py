@@ -22,6 +22,10 @@ from boltz.model.layers.lmi_tiled_triangle import (
     tiled_enabled as _lmi_tiled_enabled, triangle_add_ as _lmi_triangle_add,
 )
 
+from boltz.model.layers.lmi_tiled_triangle_attention import (
+    attention_enabled as _lmi_attn_enabled, triangle_attention_add_ as _lmi_attn_add,
+)
+
 class PairformerLayer(nn.Module):
     """Pairformer module."""
 
@@ -99,22 +103,28 @@ class PairformerLayer(nn.Module):
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_att_start(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_start, z, pair_mask)
+        else:
+            z += self.tri_att_start(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #dropout = get_dropout_mask(self.dropout, z, self.training, columnwise=True)
         #z = z + dropout * self.tri_att_end(
         get_dropout_mask(self.dropout, z, self.training, columnwise=True)
-        z += self.tri_att_end(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_end, z, pair_mask)
+        else:
+            z += self.tri_att_end(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #z = z + self.transition_z(z)
         z += self.transition_z(z, chunk_size_transition_z)
@@ -296,22 +306,28 @@ class PairformerNoSeqLayer(nn.Module):
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_att_start(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_start, z, pair_mask)
+        else:
+            z += self.tri_att_start(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #dropout = get_dropout_mask(self.dropout, z, self.training, columnwise=True)
         #z = z + dropout * self.tri_att_end(
         get_dropout_mask(self.dropout, z, self.training, columnwise=True)
-        z += self.tri_att_end(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_end, z, pair_mask)
+        else:
+            z += self.tri_att_end(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #z = z + self.transition_z(z)
         z += self.transition_z(z, chunk_size_transition_z)
