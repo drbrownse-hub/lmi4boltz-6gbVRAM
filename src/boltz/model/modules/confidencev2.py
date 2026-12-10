@@ -289,17 +289,10 @@ class ConfidenceModule(nn.Module):
         feats["msa_paired"] = feats["msa_paired"].cuda()
         feats["has_deletion"] = feats["has_deletion"].cuda()
         feats["deletion_value"] = feats["deletion_value"].cuda()
-        out_dict.update(
-            self.confidence_heads(
-                s=s,
-                z=z,
-                x_pred=x_pred,
-                d=d.cuda(),
-                feats=feats,
-                multiplicity=multiplicity,
-                pred_distogram_logits=pred_distogram_logits.cuda(),
-            )
-        )
+        if _bulk.active(self,z) and __import__("os").getenv("LMI_BULK_CPU_HEADS","0")=="1":
+            out_dict.update(_bulk.confidence_heads_cpu(self.confidence_heads,s,z,x_pred,d,feats,multiplicity,pred_distogram_logits))
+        else:
+            out_dict.update(self.confidence_heads(s=s,z=z,x_pred=x_pred,d=d.cuda(),feats=feats,multiplicity=multiplicity,pred_distogram_logits=pred_distogram_logits.cuda()))
         return out_dict
 
 
@@ -548,15 +541,15 @@ class ConfidenceHeads(nn.Module):
         out_dict["pae"] = compute_aggregated_metric(pae_logits, end=32)
 
         try:
-            ptm, iptm, ligand_iptm, protein_iptm, pair_chains_iptm = compute_ptms(
-                pae_logits.cuda(), x_pred.cuda(), feats, multiplicity
-            )
+            ptm, iptm, ligand_iptm, protein_iptm, pair_chains_iptm = compute_ptms(pae_logits, x_pred.to(pae_logits.device), feats, multiplicity)
             out_dict["ptm"] = ptm
             out_dict["iptm"] = iptm
             out_dict["ligand_iptm"] = ligand_iptm
             out_dict["protein_iptm"] = protein_iptm
             out_dict["pair_chains_iptm"] = pair_chains_iptm
         except Exception as e:
+            if pae_logits.device.type == "cpu":
+                raise
             print(f"Error in compute_ptms: {e}")
             out_dict["ptm"] = torch.zeros_like(complex_plddt)
             out_dict["iptm"] = torch.zeros_like(complex_plddt)
@@ -567,3 +560,5 @@ class ConfidenceHeads(nn.Module):
         return out_dict
 
 # LMI_BULK_CONFIDENCE
+
+# LMI_BULK_CPU_HEADS

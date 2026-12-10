@@ -200,6 +200,21 @@ def confidence_dist_add(z,embed,d,boundaries):
         bins=(d[:,i:j].unsqueeze(-1)>boundaries).sum(-1).long()
         z[:,i:j].add_(embed(bins))
 
+def confidence_heads_cpu(module,s,z,x_pred,d,feats,multiplicity,pred_distogram_logits):
+    device=next(module.parameters()).device
+    enabled=torch.is_autocast_enabled('cuda') if device.type=='cuda' else torch.is_autocast_enabled('cpu')
+    # Keep outputs on the host. Confidence-only computation has no RNG.
+    host_feats={k:v.cpu() if isinstance(v,torch.Tensor) else v for k,v in feats.items()}
+    module.to('cpu')
+    try:
+        with torch.autocast('cpu',dtype=torch.bfloat16,enabled=enabled):
+            out=module(s=s.cpu(),z=z.cpu(),x_pred=x_pred.cpu(),d=d.cpu(),feats=host_feats,multiplicity=multiplicity,pred_distogram_logits=pred_distogram_logits.cpu())
+        if not isinstance(out.get('pair_chains_iptm'),dict):
+            raise RuntimeError('CPU confidence calculation did not return valid pair-chain iPTM')
+        return out
+    finally:
+        module.to(device)
+
 def phase(model,name,device):
     # Single-GPU inference only. Keep complete original weights, moving
     # whole inactive modules, not parameters currently executing.
