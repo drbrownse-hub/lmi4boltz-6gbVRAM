@@ -67,3 +67,9 @@ def pwa(module, m, z, mask, heads):
             del out,w
         del mm,vals
 
+def msa_transition(module,m,chunk):
+    if not active(module,m):
+        m.add_(module(m,chunk)); return
+    for a,b in ranges(m.shape[1],"LMI_BULK_MSA_SEQS",16):
+        m[:,a:b].add_(module(m[:,a:b],chunk))
+

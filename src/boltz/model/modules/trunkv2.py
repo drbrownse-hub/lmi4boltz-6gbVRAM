@@ -966,7 +966,7 @@ class MSALayer(nn.Module):
         get_dropout_mask(self.msa_dropout, m, self.training)
         _bulk.pwa(self.pair_weighted_averaging,m,z,token_mask,chunk_heads_pwa)
         #m = m + self.msa_transition(m, chunk_size_transition_msa)
-        m += self.msa_transition(m, chunk_size_transition_msa)
+        _bulk.msa_transition(self.msa_transition,m,chunk_size_transition_msa)
 
         #z = z + self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
         z += self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
