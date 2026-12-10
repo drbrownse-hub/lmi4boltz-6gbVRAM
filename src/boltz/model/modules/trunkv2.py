@@ -451,7 +451,7 @@ class TemplateV2Module(nn.Module):
             activation_checkpointing=activation_checkpointing,
         )
 
-    def forward(
+    def _forward_full(
         self,
         z: Tensor,
         feats: dict[str, Tensor],
@@ -550,6 +550,158 @@ class TemplateV2Module(nn.Module):
         # Compute output projection
         u = self.u_proj(self.relu(u))
         return u
+
+
+    # LMI_TEMPLATE_CHUNK_PATCH
+    def forward(self, z, feats, pair_mask, use_kernels=False):
+        import os
+
+        rows = int(os.environ.get("BOLTZ_TEMPLATE_ROWS", "8"))
+
+        if self.training or torch.is_grad_enabled() or rows <= 0:
+            return self._forward_full(
+                z, feats, pair_mask,
+                use_kernels=use_kernels,
+            )
+
+        res_type = feats["template_restype"]
+        frame_rot = feats["template_frame_rot"]
+        frame_t = feats["template_frame_t"]
+        frame_mask = feats["template_mask_frame"]
+        cb_coords = feats["template_cb"]
+        ca_coords = feats["template_ca"]
+        cb_mask = feats["template_mask_cb"]
+        visibility_ids = feats["visibility_ids"]
+
+        template_mask = feats["template_mask"].any(dim=2).float()
+        num_templates = template_mask.sum(dim=1).clamp(min=1)
+
+        B, T, N = res_type.shape[:3]
+
+        boundaries = torch.linspace(
+            self.min_dist,
+            self.max_dist,
+            self.num_bins - 1,
+        ).to(cb_coords.device)
+
+        v = None
+
+        for lo in range(0, N, rows):
+            hi = min(lo + rows, N)
+            R = hi - lo
+
+            # Preserve the original FP32 feature calculations.
+            with torch.autocast(device_type="cuda", enabled=False):
+
+                cb_dists = torch.cdist(
+                    cb_coords[:, :, lo:hi],
+                    cb_coords,
+                )
+
+                distogram = (
+                    cb_dists[..., None] > boundaries
+                ).sum(dim=-1).long()
+
+                distogram = one_hot(
+                    distogram,
+                    num_classes=self.num_bins,
+                )
+
+                b_cb_mask = (
+                    cb_mask[:, :, lo:hi, None]
+                    * cb_mask[:, :, None, :]
+                )[..., None]
+
+                b_frame_mask = (
+                    frame_mask[:, :, lo:hi, None]
+                    * frame_mask[:, :, None, :]
+                )[..., None]
+
+                visibility_mask = (
+                    visibility_ids[:, :, lo:hi, None]
+                    == visibility_ids[:, :, None, :]
+                ).float()
+
+                # Preserve the original coordinate-frame orientation.
+                rot = frame_rot.unsqueeze(2).transpose(-1, -2)
+                translation = frame_t.unsqueeze(2).unsqueeze(-1)
+                coords = ca_coords[:, :, lo:hi].unsqueeze(3).unsqueeze(-1)
+
+                vector = torch.matmul(
+                    rot, coords - translation
+                )
+
+                norm = torch.norm(
+                    vector, dim=-1, keepdim=True
+                )
+
+                unit_vector = torch.where(
+                    norm > 0,
+                    vector / norm,
+                    torch.zeros_like(vector),
+                ).squeeze(-1)
+
+                a = torch.cat(
+                    [
+                        distogram,
+                        b_cb_mask,
+                        unit_vector,
+                        b_frame_mask,
+                    ],
+                    dim=-1,
+                )
+
+                a = a * visibility_mask.unsqueeze(-1)
+
+                res_i = res_type[:, :, lo:hi, None].expand(
+                    -1, -1, -1, N, -1
+                )
+
+                res_j = res_type[:, :, None, :].expand(
+                    -1, -1, R, -1, -1
+                )
+
+                a = self.a_proj(
+                    torch.cat([a, res_i, res_j], dim=-1)
+                )
+
+            # Original mixed-precision projection.
+            block = self.z_proj(
+                self.z_norm(z[:, None, lo:hi])
+            ) + a
+
+            if v is None:
+                v = block.new_empty(
+                    (B, T, N, N, block.shape[-1])
+                )
+
+            v[:, :, lo:hi].copy_(block)
+
+            del block, a, distogram, cb_dists
+            del vector, norm, unit_vector
+            del b_cb_mask, b_frame_mask, visibility_mask
+            del res_i, res_j
+
+        # Expand mask
+        pair_mask = pair_mask[:, None].expand(-1, T, -1, -1)
+        pair_mask = pair_mask.reshape(B * T, *pair_mask.shape[2:])
+
+        # Compute input projections
+
+        v = v.view(B * T, *v.shape[2:])
+        v = v + self.pairformer(v, pair_mask, use_kernels=use_kernels)
+        v = self.v_norm(v)
+        v = v.view(B, T, *v.shape[1:])
+
+        # Aggregate templates
+        template_mask = template_mask[:, :, None, None, None]
+        num_templates = num_templates[:, None, None, None]
+        u = (v * template_mask).sum(dim=1) / num_templates.to(v)
+
+        # Compute output projection
+        u = self.u_proj(self.relu(u))
+        return u
+
 
 
 class MSAModule(nn.Module):
