@@ -17,6 +17,8 @@ from boltz.model.modules.encodersv2 import (
     FourierEmbedding,
 )
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class ContactConditioning(nn.Module):
     def __init__(self, token_z: int, cutoff_min: float, cutoff_max: float):
@@ -31,7 +33,7 @@ class ContactConditioning(nn.Module):
         self.cutoff_min = cutoff_min
         self.cutoff_max = cutoff_max
 
-    def forward(self, feats):
+    def _forward_full(self, feats):
         assert const.contact_conditioning_info["UNSPECIFIED"] == 0
         assert const.contact_conditioning_info["UNSELECTED"] == 1
         contact_conditioning = feats["contact_conditioning"][:, :, :, 2:]
@@ -63,6 +65,49 @@ class ContactConditioning(nn.Module):
             + self.encoding_unselected * feats["contact_conditioning"][:, :, :, 1:2]
         )
         return contact_conditioning
+
+
+    # LMI_CONTACT_CHUNK_PATCH
+    def forward(self, feats, accumulate_into=None):
+        import os
+
+        if (
+            self.training
+            or torch.is_grad_enabled()
+            or accumulate_into is None
+        ):
+            result = self._forward_full(feats)
+
+            if accumulate_into is not None:
+                accumulate_into.add_(result)
+                return accumulate_into
+
+            return result
+
+        rows = max(1, int(os.environ.get(
+            "BOLTZ_CONTACT_ROWS", "8"
+        )))
+
+        n = feats["contact_threshold"].shape[1]
+
+        for lo in range(0, n, rows):
+            hi = min(lo + rows, n)
+
+            block_feats = {
+                "contact_conditioning":
+                    feats["contact_conditioning"][:, lo:hi],
+                "contact_threshold":
+                    feats["contact_threshold"][:, lo:hi],
+            }
+
+            block = self._forward_full(block_feats)
+
+            accumulate_into[:, lo:hi].add_(block)
+
+            del block, block_feats
+
+        return accumulate_into
+
 
 
 class InputEmbedder(nn.Module):
@@ -408,7 +453,7 @@ class TemplateV2Module(nn.Module):
             activation_checkpointing=activation_checkpointing,
         )
 
-    def forward(
+    def _forward_full(
         self,
         z: Tensor,
         feats: dict[str, Tensor],
@@ -507,6 +552,157 @@ class TemplateV2Module(nn.Module):
         # Compute output projection
         u = self.u_proj(self.relu(u))
         return u
+
+
+    # LMI_TEMPLATE_CHUNK_PATCH
+    def forward(self, z, feats, pair_mask, use_kernels=False, accumulate_into=None):
+        import os
+
+        rows = int(os.environ.get("BOLTZ_TEMPLATE_ROWS", "8"))
+
+        if self.training or torch.is_grad_enabled() or rows <= 0:
+            update = self._forward_full(
+                z, feats, pair_mask,
+                use_kernels=use_kernels,
+            )
+            if accumulate_into is not None:
+                accumulate_into.add_(update)
+                return accumulate_into
+            return update
+
+        res_type = feats["template_restype"]
+        frame_rot = feats["template_frame_rot"]
+        frame_t = feats["template_frame_t"]
+        frame_mask = feats["template_mask_frame"]
+        cb_coords = feats["template_cb"]
+        ca_coords = feats["template_ca"]
+        cb_mask = feats["template_mask_cb"]
+        visibility_ids = feats["visibility_ids"]
+
+        template_mask = feats["template_mask"].any(dim=2).float()
+        num_templates = template_mask.sum(dim=1).clamp(min=1)
+
+        B, T, N = res_type.shape[:3]
+
+        boundaries = torch.linspace(
+            self.min_dist,
+            self.max_dist,
+            self.num_bins - 1,
+        ).to(cb_coords.device)
+
+        v = None
+
+        for lo in range(0, N, rows):
+            hi = min(lo + rows, N)
+            R = hi - lo
+
+            # Preserve the original FP32 feature calculations.
+            with torch.autocast(device_type="cuda", enabled=False):
+
+                cb_dists = torch.cdist(
+                    cb_coords[:, :, lo:hi],
+                    cb_coords,
+                )
+
+                distogram = (
+                    cb_dists[..., None] > boundaries
+                ).sum(dim=-1).long()
+
+                distogram = one_hot(
+                    distogram,
+                    num_classes=self.num_bins,
+                )
+
+                b_cb_mask = (
+                    cb_mask[:, :, lo:hi, None]
+                    * cb_mask[:, :, None, :]
+                )[..., None]
+
+                b_frame_mask = (
+                    frame_mask[:, :, lo:hi, None]
+                    * frame_mask[:, :, None, :]
+                )[..., None]
+
+                visibility_mask = (
+                    visibility_ids[:, :, lo:hi, None]
+                    == visibility_ids[:, :, None, :]
+                ).float()
+
+                # Preserve the original coordinate-frame orientation.
+                rot = frame_rot.unsqueeze(2).transpose(-1, -2)
+                translation = frame_t.unsqueeze(2).unsqueeze(-1)
+                coords = ca_coords[:, :, lo:hi].unsqueeze(3).unsqueeze(-1)
+
+                vector = torch.matmul(
+                    rot, coords - translation
+                )
+
+                norm = torch.norm(
+                    vector, dim=-1, keepdim=True
+                )
+
+                unit_vector = torch.where(
+                    norm > 0,
+                    vector / norm,
+                    torch.zeros_like(vector),
+                ).squeeze(-1)
+
+                a = torch.cat(
+                    [
+                        distogram,
+                        b_cb_mask,
+                        unit_vector,
+                        b_frame_mask,
+                    ],
+                    dim=-1,
+                )
+
+                a = a * visibility_mask.unsqueeze(-1)
+
+                res_i = res_type[:, :, lo:hi, None].expand(
+                    -1, -1, -1, N, -1
+                )
+
+                res_j = res_type[:, :, None, :].expand(
+                    -1, -1, R, -1, -1
+                )
+
+                a = self.a_proj(
+                    torch.cat([a, res_i, res_j], dim=-1)
+                )
+
+            # Original mixed-precision projection.
+            block = self.z_proj(
+                self.z_norm(z[:, None, lo:hi])
+            ) + a
+
+            if v is None:
+                v = block.new_empty(
+                    (B, T, N, N, block.shape[-1])
+                )
+
+            v[:, :, lo:hi].copy_(block)
+
+            del block, a, distogram, cb_dists
+            del vector, norm, unit_vector
+            del b_cb_mask, b_frame_mask, visibility_mask
+            del res_i, res_j
+
+        # Expand mask
+        pair_mask = pair_mask[:, None].expand(-1, T, -1, -1)
+        pair_mask = pair_mask.reshape(B * T, *pair_mask.shape[2:])
+
+        # Compute input projections
+
+        v = v.view(B * T, *v.shape[2:])
+        v = v + self.pairformer(v, pair_mask, use_kernels=use_kernels)
+        v = v.view(B, T, *v.shape[1:])
+        return _lmi_template_aggregate_rows(
+            self, v, template_mask, num_templates,
+            accumulate_into=accumulate_into,
+            rows=max(1, int(os.environ.get("BOLTZ_TEMPLATE_AGG_ROWS", "8"))),
+        )
+
 
 
 class MSAModule(nn.Module):
@@ -768,14 +964,12 @@ class MSALayer(nn.Module):
         #msa_dropout = get_dropout_mask(self.msa_dropout, m, self.training)
         #m = m + msa_dropout * self.pair_weighted_averaging(
         get_dropout_mask(self.msa_dropout, m, self.training)
-        m += self.pair_weighted_averaging(
-            m, z, token_mask, chunk_heads_pwa
-        )
+        _bulk.pwa(self.pair_weighted_averaging,m,z,token_mask,chunk_heads_pwa)
         #m = m + self.msa_transition(m, chunk_size_transition_msa)
-        m += self.msa_transition(m, chunk_size_transition_msa)
+        _bulk.msa_transition(self.msa_transition,m,chunk_size_transition_msa)
 
         #z = z + self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
-        z += self.outer_product_mean(m, msa_mask, chunk_size_outer_product)
+        _bulk.opm(self.outer_product_mean,z,m,msa_mask,chunk_size_outer_product)
 
         # Compute pairwise stack
         z = self.pairformer_layer(
@@ -854,3 +1048,35 @@ class DistogramModule(nn.Module):
         return self.distogram(z).reshape(
             z.shape[0], z.shape[1], z.shape[2], self.num_distograms, self.num_bins
         )
+
+
+# LMI_TEMPLATE_AGGREGATION_PATCH
+def _lmi_template_aggregate_rows(module, v, template_mask, num_templates,
+                                 accumulate_into=None, rows=8):
+    # v: [batch, templates, tokens, tokens, template_channels]
+    # template_mask: [batch, templates]; num_templates: [batch]
+    assert v.ndim == 5 and template_mask.shape == v.shape[:2]
+    assert num_templates.shape == v.shape[:1]
+    b, t, n, n2, c = v.shape
+    assert n == n2
+    mask = template_mask[:, :, None, None, None]
+    count = num_templates[:, None, None, None]
+    result = accumulate_into
+    for lo in range(0, n, max(1, rows)):
+        hi = min(n, lo + max(1, rows))
+        # Same normalization, template reduction, dtype promotion and projection
+        # as the original; no change to the order of the template-axis sum.
+        block = module.v_norm(v[:, :, lo:hi].reshape(b*t, hi-lo, n, c)).reshape(b, t, hi-lo, n, c)
+        u = (block * mask).sum(dim=1) / count.to(block)
+        update = module.u_proj(module.relu(u))
+        if result is None:
+            result = update.new_empty((b, n, n, update.shape[-1]))
+        if accumulate_into is None:
+            result[:, lo:hi].copy_(update)
+        else:
+            result[:, lo:hi].add_(update)
+        del block, u, update
+    return result
+
+
+# LMI_BULK_TRUNK

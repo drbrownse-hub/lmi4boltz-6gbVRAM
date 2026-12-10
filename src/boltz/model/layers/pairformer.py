@@ -18,6 +18,18 @@ from boltz.model.layers.triangular_mult import (
 )
 
 
+from boltz.model.layers.lmi_tiled_triangle import (
+    tiled_enabled as _lmi_tiled_enabled, triangle_add_ as _lmi_triangle_add,
+)
+
+from boltz.model.layers.lmi_tiled_triangle_attention import (
+    attention_enabled as _lmi_attn_enabled, triangle_attention_add_ as _lmi_attn_add,
+)
+
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
+from boltz.model.layers import lmi_checkpoint as _lmi_ckpt
+
 class PairformerLayer(nn.Module):
     """Pairformer module."""
 
@@ -79,42 +91,52 @@ class PairformerLayer(nn.Module):
         #z = z + dropout * self.tri_mul_out(
     
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_out, z, pair_mask, incoming=False)
+        else:
+            z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_mul_in(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_in, z, pair_mask, incoming=True)
+        else:
+            z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_att_start(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_start, z, pair_mask)
+        else:
+            z += self.tri_att_start(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #dropout = get_dropout_mask(self.dropout, z, self.training, columnwise=True)
         #z = z + dropout * self.tri_att_end(
         get_dropout_mask(self.dropout, z, self.training, columnwise=True)
-        z += self.tri_att_end(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_end, z, pair_mask)
+        else:
+            z += self.tri_att_end(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #z = z + self.transition_z(z)
-        z += self.transition_z(z, chunk_size_transition_z)
+        _lmi_transition_add_rows(z, self.transition_z, chunk_size_transition_z)
 
         # Compute sequence stack
         with torch.autocast("cuda", enabled=False):
             s_normed = self.pre_norm_s(s.float())
-            s = s.float() + self.attention(
-                s=s_normed, z=z.float(), mask=mask.float(), k_in=s_normed
-            )
+            s = s.float() + _bulk.pair_attention(self.attention,s_normed,z,mask.float(),s_normed)
             s = s + self.transition_s(s)
             s = self.s_post_norm(s)
 
@@ -204,7 +226,9 @@ class PairformerModule(nn.Module):
             chunk_size_tri_attn = None
             chunk_size_transition_z = None
 
-        for layer in self.layers:
+        for _lmi_idx, layer in enumerate(self.layers):
+            if _lmi_ckpt.skip_layer(_lmi_idx, len(self.layers)):
+                continue
             if self.activation_checkpointing and self.training:
                 s, z = torch.utils.checkpoint.checkpoint(
                     layer,
@@ -223,6 +247,7 @@ class PairformerModule(nn.Module):
                     chunk_size_tri_attn,
                     triangle_mult_gate_nchunks, 
                     use_kernels)
+            _lmi_ckpt.layer_done(_lmi_idx, len(self.layers), s, z)
         return s, z
 
 
@@ -270,35 +295,47 @@ class PairformerNoSeqLayer(nn.Module):
         #z = z + dropout * self.tri_mul_out(
 
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_out, z, pair_mask, incoming=False)
+        else:
+            z += self.tri_mul_out(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_mul_in(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
+        if _lmi_tiled_enabled(z, self):  # LMI_TILED_TRIANGLE_PATCH
+            _lmi_triangle_add(self.tri_mul_in, z, pair_mask, incoming=True)
+        else:
+            z += self.tri_mul_in(z, mask=pair_mask, triangle_mult_gate_nchunks=triangle_mult_gate_nchunks, use_kernels=use_cuequiv_mul or use_kernels)
 
         #dropout = get_dropout_mask(self.dropout, z, self.training)
         #z = z + dropout * self.tri_att_start(
         get_dropout_mask(self.dropout, z, self.training)
-        z += self.tri_att_start(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_start, z, pair_mask)
+        else:
+            z += self.tri_att_start(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #dropout = get_dropout_mask(self.dropout, z, self.training, columnwise=True)
         #z = z + dropout * self.tri_att_end(
         get_dropout_mask(self.dropout, z, self.training, columnwise=True)
-        z += self.tri_att_end(
-            z,
-            mask=pair_mask,
-            chunk_size=chunk_size_tri_attn,
-            use_kernels=use_cuequiv_attn or use_kernels,
-        )
+        if _lmi_attn_enabled(z, self):  # LMI_TILED_ATTENTION_PATCH
+            _lmi_attn_add(self.tri_att_end, z, pair_mask)
+        else:
+            z += self.tri_att_end(
+                z,
+                mask=pair_mask,
+                chunk_size=chunk_size_tri_attn,
+                use_kernels=use_cuequiv_attn or use_kernels,
+            )
 
         #z = z + self.transition_z(z)
-        z += self.transition_z(z, chunk_size_transition_z)
+        _lmi_transition_add_rows(z, self.transition_z, chunk_size_transition_z)
         return z
 
 
@@ -366,3 +403,28 @@ class PairformerNoSeqModule(nn.Module):
                     use_kernels=use_kernels,
                 )
         return z
+
+
+
+# LMI_TRANSITION_ROWS_PATCH
+def _lmi_transition_add_rows(z, transition, chunk_size=None):
+    import os
+    import torch
+
+    rows = int(os.environ.get("BOLTZ_TRANSITION_ROWS", "8"))
+    min_tokens = int(os.environ.get("BOLTZ_TRANSITION_MIN_TOKENS", "128"))
+    if (transition.training or torch.is_grad_enabled()
+            or rows <= 0 or min_tokens <= 0 or z.ndim < 3
+            or z.shape[-3] < min_tokens):
+        z.add_(transition(z, chunk_size))
+        return z
+
+    # Every MLP output depends only on the channel vector of one pair.
+    # Keep the original hidden-channel chunk size and autocast context.
+    for lo in range(0, z.shape[-3], rows):
+        block = z[..., lo:lo + rows, :, :]
+        block.add_(transition(block, chunk_size))
+    return z
+
+
+# LMI_BULK_TRUNK

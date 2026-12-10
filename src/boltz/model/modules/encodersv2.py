@@ -13,6 +13,8 @@ from boltz.model.layers.transition import Transition
 from boltz.model.modules.transformersv2 import AtomTransformer
 from boltz.model.modules.utils import LinearNoBias
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class FourierEmbedding(Module):
     """Algorithm 22."""
@@ -46,19 +48,19 @@ class RelativePositionEncoder(Module):
         self.fix_sym_check = fix_sym_check
         self.cyclic_pos_enc = cyclic_pos_enc
 
-    def forward(self, feats):
+    def _forward_rows(self, feats, lo, hi):
         b_same_chain = torch.eq(
-            feats["asym_id"][:, :, None], feats["asym_id"][:, None, :]
+            feats["asym_id"][:, lo:hi, None], feats["asym_id"][:, None, :]
         )
         b_same_residue = torch.eq(
-            feats["residue_index"][:, :, None], feats["residue_index"][:, None, :]
+            feats["residue_index"][:, lo:hi, None], feats["residue_index"][:, None, :]
         )
         b_same_entity = torch.eq(
-            feats["entity_id"][:, :, None], feats["entity_id"][:, None, :]
+            feats["entity_id"][:, lo:hi, None], feats["entity_id"][:, None, :]
         )
 
         d_residue = (
-            feats["residue_index"][:, :, None] - feats["residue_index"][:, None, :]
+            feats["residue_index"][:, lo:hi, None] - feats["residue_index"][:, None, :]
         )
 
         if self.cyclic_pos_enc and torch.any(feats["cyclic_period"] > 0):
@@ -80,7 +82,7 @@ class RelativePositionEncoder(Module):
         a_rel_pos = one_hot(d_residue, 2 * self.r_max + 2)
 
         d_token = torch.clip(
-            feats["token_index"][:, :, None]
+            feats["token_index"][:, lo:hi, None]
             - feats["token_index"][:, None, :]
             + self.r_max,
             0,
@@ -94,7 +96,7 @@ class RelativePositionEncoder(Module):
         a_rel_token = one_hot(d_token, 2 * self.r_max + 2)
 
         d_chain = torch.clip(
-            feats["sym_id"][:, :, None] - feats["sym_id"][:, None, :] + self.s_max,
+            feats["sym_id"][:, lo:hi, None] - feats["sym_id"][:, None, :] + self.s_max,
             0,
             2 * self.s_max,
         )
@@ -118,6 +120,48 @@ class RelativePositionEncoder(Module):
             )
         )
         return p
+
+
+    # LMI_ROW_CHUNK_PATCH
+    def forward(self, feats, accumulate_into=None):
+        import os
+
+        n = feats["asym_id"].shape[1]
+
+        if self.training or torch.is_grad_enabled():
+            result = self._forward_rows(feats, 0, n)
+            if accumulate_into is not None:
+                accumulate_into.add_(result)
+                return accumulate_into
+            return result
+
+        rows = max(1, int(os.environ.get(
+            "BOLTZ_REL_POS_ROWS", "8"
+        )))
+
+        result = accumulate_into
+
+        for lo in range(0, n, rows):
+            hi = min(lo + rows, n)
+            block = self._forward_rows(feats, lo, hi)
+
+            if result is None:
+                result = block.new_empty((
+                    block.shape[0],
+                    n,
+                    n,
+                    block.shape[-1],
+                ))
+
+            if accumulate_into is not None:
+                result[:, lo:hi].add_(block)
+            else:
+                result[:, lo:hi].copy_(block)
+
+            del block
+
+        return result
+
 
 
 class SingleConditioning(Module):
@@ -396,18 +440,14 @@ class AtomEncoder(Module):
                 s_to_c = torch.bmm(atom_to_token, s_to_c)
                 c = c + s_to_c.to(c)
 
-                atom_to_token_queries = atom_to_token.view(
-                    B, K, W, atom_to_token.shape[-1]
-                )
-                atom_to_token_keys = to_keys(atom_to_token)
-                z_to_p = self.z_to_p_trans(z.float())
-                z_to_p = torch.einsum(
-                    "bijd,bwki,bwlj->bwkld",
-                    z_to_p,
-                    atom_to_token_queries,
-                    atom_to_token_keys,
-                )
-                p = p + z_to_p.to(p)
+                if _bulk.active(self,z):
+                    _bulk.atom_pair_add(p,self.z_to_p_trans,z,atom_to_token,to_keys,W,H)
+                else:
+                    atom_to_token_queries = atom_to_token.view(B,K,W,atom_to_token.shape[-1])
+                    atom_to_token_keys = to_keys(atom_to_token)
+                    z_to_p = self.z_to_p_trans(z.float())
+                    z_to_p = torch.einsum("bijd,bwki,bwlj->bwkld",z_to_p,atom_to_token_queries,atom_to_token_keys)
+                    p = p + z_to_p.to(p)
 
             p = p + self.c_to_p_trans_q(c.view(B, K, W, 1, c.shape[-1]))
             p = p + self.c_to_p_trans_k(to_keys(c).view(B, K, 1, H, c.shape[-1]))
@@ -567,3 +607,5 @@ class AtomAttentionDecoder(Module):
 
         r_update = self.atom_feat_to_atom_pos_update(q)
         return r_update
+
+# LMI_BULK_DIFFUSION

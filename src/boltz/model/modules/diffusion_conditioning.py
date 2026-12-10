@@ -9,6 +9,8 @@ from boltz.model.modules.encodersv2 import (
     PairwiseConditioning,
 )
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 class DiffusionConditioning(Module):
     def __init__(
@@ -87,10 +89,10 @@ class DiffusionConditioning(Module):
         relative_position_encoding,  # Float['b n n tz']
         feats,
     ):
-        z = self.pairwise_conditioner(
-            z_trunk,
-            relative_position_encoding,
-        )
+        if _bulk.active(self,z_trunk["key"]):
+            z = _bulk.condition_rows(self.pairwise_conditioner,z_trunk,relative_position_encoding)
+        else:
+            z = self.pairwise_conditioner(z_trunk,relative_position_encoding)
 
         q, c, p, to_keys = self.atom_encoder(
             feats=feats,
@@ -108,13 +110,16 @@ class DiffusionConditioning(Module):
             atom_dec_bias.append(layer(p))
         atom_dec_bias = torch.cat(atom_dec_bias, dim=-1)
 
-        token_trans_bias = []
-        for layer in self.token_trans_proj_z:
-            #token_trans_bias.append(layer(z))
-            token_trans_bias.append(layer(z).float())
-        # casting before cat avoids large duplication later
-        del z
-
-        token_trans_bias = torch.cat(token_trans_bias, dim=-1)
+        if _bulk.active(self,z):
+            token_trans_bias = _bulk.bias_cpu(self.token_trans_proj_z,z)
+            del z
+        else:
+            token_trans_bias = []
+            for layer in self.token_trans_proj_z:
+                token_trans_bias.append(layer(z).float())
+            del z
+            token_trans_bias = torch.cat(token_trans_bias,dim=-1)
 
         return q, c, to_keys, atom_enc_bias, atom_dec_bias, token_trans_bias
+
+# LMI_BULK_DIFFUSION

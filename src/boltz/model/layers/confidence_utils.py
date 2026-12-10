@@ -3,6 +3,8 @@ from torch import nn
 
 from boltz.data import const
 
+import boltz.model.layers.lmi_bulk_helpers as _bulk
+
 
 def compute_collinear_mask(v1, v2):
     norm1 = torch.norm(v1, dim=1, keepdim=True)
@@ -23,12 +25,9 @@ def compute_frame_pred(
     resolved_mask=None,
     inference=False,
 ):
-    with torch.amp.autocast("cuda", enabled=False):
+    with torch.amp.autocast(pred_atom_coords.device.type, enabled=False):
         asym_id_token = feats["asym_id"]
-        asym_id_atom = torch.bmm(
-            #feats["atom_to_token"].float(), asym_id_token.unsqueeze(-1).float()
-            feats["atom_to_token"].cuda().float(), asym_id_token.cuda().unsqueeze(-1).float()
-        ).squeeze(-1)
+        asym_id_atom = torch.bmm(feats["atom_to_token"].to(pred_atom_coords.device).float(), asym_id_token.to(pred_atom_coords.device).unsqueeze(-1).float()).squeeze(-1)
 
     B, N, _ = pred_atom_coords.shape
     pred_atom_coords = pred_atom_coords.reshape(B // multiplicity, multiplicity, -1, 3)
@@ -230,3 +229,5 @@ def compute_ptms(logits, x_preds, feats, multiplicity):
         chain_pair_iptm[idx1] = chain_iptm
 
     return ptm, iptm, ligand_iptm, protein_iptm, chain_pair_iptm
+
+# LMI_BULK_CPU_HEADS
