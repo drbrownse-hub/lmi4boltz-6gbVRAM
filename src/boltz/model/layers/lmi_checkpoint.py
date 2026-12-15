@@ -3,17 +3,24 @@
 import contextlib
 import contextvars
 import hashlib
-import json
 import os
 import pathlib
 import random
-import sys
-import time
 import numpy as np
 import torch
 
 _ACTIVE = contextvars.ContextVar('lmi_checkpoint_active', default=None)
-FORMAT = 1
+FORMAT = 2
+MEMORY_KEYS = (
+    "BOLTZ_REL_POS_ROWS", "BOLTZ_CONTACT_ROWS", "BOLTZ_RECYCLE_ROWS",
+    "BOLTZ_TEMPLATE_ROWS", "BOLTZ_TEMPLATE_AGG_ROWS", "BOLTZ_TRANSITION_ROWS",
+    "BOLTZ_TRANSITION_MIN_TOKENS", "BOLTZ_TRI_MIN_TOKENS", "BOLTZ_TRI_PROJECT_ROWS",
+    "BOLTZ_TRI_ROWS", "BOLTZ_TRI_COLS", "BOLTZ_TRI_ATTN_MIN_TOKENS",
+    "BOLTZ_TRI_ATTN_ROWS", "BOLTZ_TRI_ATTN_QUERIES", "BOLTZ_TRI_ATTN_BIAS_ROWS",
+    "LMI_BULK_ROWS", "LMI_BULK_MSA_SEQS", "LMI_BULK_OPM_COLS",
+    "LMI_BULK_ATTN_ROWS", "LMI_BULK_MAP_ROWS", "LMI_BULK_ATOM_WINDOWS",
+    "LMI_BULK_RESIDENCY", "LMI_BULK_CPU_HEADS",
+)
 
 def rng_state():
     return {'python': random.getstate(), 'numpy': np.random.get_state(),
@@ -105,7 +112,13 @@ class Session:
         if found.exists():
             if os.getenv('LMI_CKPT_RESUME','0')!='1': raise RuntimeError('Checkpoint exists; set LMI_CKPT_RESUME=1 or use a new directory')
             p=load(found)
-            if p['format']!=FORMAT or p['identity']!=identity: raise RuntimeError('Checkpoint input/weights/CLI/runtime mismatch; refusing resume')
+            if p.get("format") != FORMAT:
+                raise RuntimeError(
+                    "Unsupported restart checkpoint format. Use a fresh directory or "
+                    "resume a trusted legacy checkpoint with its original code."
+                )
+            if p["identity"] != identity:
+                raise RuntimeError("Checkpoint input, model, settings or runtime mismatch; refusing resume")
             if p['code']!=code or p['knobs']!=knobs:
                 if os.getenv('LMI_CKPT_ALLOW_CODE_CHANGE','0')!='1': raise RuntimeError('Code or memory settings changed; inspect changes, then explicitly set LMI_CKPT_ALLOW_CODE_CHANGE=1')
                 print('[lmi-ckpt] WARNING: resuming with changed code or memory settings; validate numerical implications',flush=True)
@@ -169,13 +182,20 @@ def start(model,feats,config,s_inputs,s_init,z_init):
     if not torch.cuda.is_available() or torch.cuda.device_count()!=1 or feats['token_pad_mask'].shape[0]!=1:
         raise RuntimeError('Checkpoint patch supports one CUDA GPU and batch size 1')
     if os.getenv('LMI_BULK_RESIDENCY')!='1': raise RuntimeError('Checkpoint patch expects LMI_BULK_RESIDENCY=1')
-    weights=os.environ.get('LMI_CKPT_WEIGHTS')
-    if not weights: raise RuntimeError('Set LMI_CKPT_WEIGHTS to the actual Boltz checkpoint path')
+    state = model.state_dict()
+    if any(not isinstance(value, torch.Tensor) for value in state.values()):
+        raise TypeError("Restart only supports tensor model state")
     # Explicitly restrict to one input and one process with this directory.
-    identity={'features':feat_hash(feats),'weights':file_hash(weights),'argv':sys.argv[1:],
+    identity={'features':feat_hash(feats),'weights':feat_hash(state),
               'config':config,'torch':str(torch.__version__),'cuda':torch.version.cuda,
               'gpu':torch.cuda.get_device_name(0)}
-    knobs={k:v for k,v in os.environ.items() if (k.startswith('BOLTZ_') or k.startswith('LMI_BULK_'))}
+    knobs = {}
+    for key in MEMORY_KEYS:
+        if key in os.environ:
+            try:
+                knobs[key] = int(os.environ[key])
+            except ValueError:
+                raise ValueError(f"{key} must be an integer for restart checkpoints") from None
     sess=Session(path,identity,code_hash(),knobs,config['recycling_steps']+1,feats['token_pad_mask'].device)
     if sess.state is None: sess.base=tree_host((s_inputs,s_init,z_init))
     return sess

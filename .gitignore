@@ -164,3 +164,9 @@ cython_debug/
 # Boltz prediction outputs
 #   All result files generated from a boltz prediction call
 boltz_results_*/
+
+# Inference restart data
+trunk.pt
+sample.pt
+trunk.pt.tmp
+sample.pt.tmp
