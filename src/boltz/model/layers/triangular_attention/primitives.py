@@ -268,28 +268,20 @@ class Attention(nn.Module):
 
         self.sigmoid = nn.Sigmoid()
 
-    def _prep_qkv(
-        self, q_x: torch.Tensor, kv_x: torch.Tensor, apply_scale: bool = True
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # [*, Q/K/V, H * C_hidden]
+    def _prep_q(self, q_x: torch.Tensor, apply_scale: bool = True) -> torch.Tensor:
         q = self.linear_q(q_x)
-        k = self.linear_k(kv_x)
-        v = self.linear_v(kv_x)
-
-        # [*, Q/K, H, C_hidden]
         q = q.view(q.shape[:-1] + (self.no_heads, -1))
-        k = k.view(k.shape[:-1] + (self.no_heads, -1))
-        v = v.view(v.shape[:-1] + (self.no_heads, -1))
-
-        # [*, H, Q/K, C_hidden]
         q = q.transpose(-2, -3)
-        k = k.transpose(-2, -3)
-        v = v.transpose(-2, -3)
-
         if apply_scale:
             q /= math.sqrt(self.c_hidden)
+        return q
 
-        return q, k, v
+    def _prep_kv(self, kv_x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        k = self.linear_k(kv_x)
+        v = self.linear_v(kv_x)
+        k = k.view(k.shape[:-1] + (self.no_heads, -1))
+        v = v.view(v.shape[:-1] + (self.no_heads, -1))
+        return k.transpose(-2, -3), v.transpose(-2, -3)
 
     def _wrap_up(self, o: torch.Tensor, q_x: torch.Tensor) -> torch.Tensor:
         if self.linear_g is not None:
@@ -339,11 +331,8 @@ class Attention(nn.Module):
 
         """
         # Attention kernel applies scaling internally
-        q, k, v = self._prep_qkv(
-            q_x,
-            kv_x,
-            apply_scale=not use_kernels,
-        )
+        q = self._prep_q(q_x, apply_scale=not use_kernels)
+        k, v = self._prep_kv(kv_x)
 
         if use_kernels:
             scale = 1.0 / math.sqrt(self.c_hidden)

@@ -2,6 +2,8 @@
 import os
 import torch
 
+from boltz.model.layers.triangular_attention.primitives import _attention
+
 
 def attention_enabled(z, module):
     threshold = int(os.environ.get("BOLTZ_TRI_ATTN_MIN_TOKENS", "128"))
@@ -21,6 +23,14 @@ def triangle_attention_add_(module, z, mask):
     x = z if module.starting else z.transpose(1, 2)
     m = mask if module.starting else mask.transpose(1, 2)
     b, n, _, _ = x.shape
+    # Reading a scalar on the host would break graph capture.
+    all_valid = (
+        hasattr(torch.compiler, "is_compiling")
+        and not torch.compiler.is_compiling()
+        and not (mask.is_cuda and torch.cuda.is_current_stream_capturing())
+        and bool((mask == 1).all())
+    )
+    mha = module.mha
     # Cache the complete GLOBAL bias before changing any part of x.
     # Only the small head dimension is retained, not the normalised C channels.
     bias = None
@@ -38,16 +48,19 @@ def triangle_attention_add_(module, z, mask):
         # Independent anchor rows. Keep this normalised snapshot until
         # every query in these rows has been updated.
         norm = module.layer_norm(x[:, lo:hi].contiguous())
-        key_mask = m[:, lo:hi, None, None, :]
-        mask_bias = module.inf * (key_mask - 1)
+        mask_bias = []
+        if not all_valid:
+            mask_bias.append(module.inf * (m[:, lo:hi, None, None, :] - 1))
+        # All query tiles share these projections of the original anchor rows.
+        k, v = mha._prep_kv(norm)
         for qlo in range(0, n, queries):
             qhi = min(n, qlo + queries)
-            update = module.mha(
-                norm[:, :, qlo:qhi, :], norm,
-                bias[..., qlo:qhi, :], mask_bias, key_mask,
-                use_kernels=False,
-            )
+            q_x = norm[:, :, qlo:qhi, :]
+            q = mha._prep_q(q_x)
+            attended = _attention(q, k, v, mask_bias + [bias[..., qlo:qhi, :]])
+            del q
+            update = mha._wrap_up(attended.transpose(-2, -3), q_x)
             x[:, lo:hi, qlo:qhi, :].add_(update)
-            del update
-        del norm, key_mask, mask_bias
+            del update, attended, q_x
+        del norm, k, v, mask_bias
     return z
