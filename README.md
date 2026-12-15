@@ -4,7 +4,7 @@ With aggressive offloading and breaking down computations into smaller chunks, I
 
 It processes large pair, MSA, and attention tensors in smaller blocks, keeps selected intermediates in system RAM, and can move inactive model modules off the GPU between inference stages. It also adds optional CPU confidence scoring and checkpoint/resume support.
 
-Once they are ready, I will post benchmarks in full.
+The [validation results](docs/validation.md) cover agreement with LMI4Boltz, recovery from both checkpoint stages, and a paired VRAM study. Disabling reduced-precision BF16 accumulation added no measurable peak VRAM on the 117–468-token test inputs. I haven’t rerun the 1,845-token benchmark with that change.
 
 Is it practical? Not really. But I did have a use case for it, so maybe you will too - not everyone has the hardware.
 
@@ -19,7 +19,7 @@ At present (10 December 2026), this is still unoptimized, as I was more concerne
 
 ### End-to-end Boltz-2 inference
 
-This one-recycle run used the 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The original repo OOMs on start-up
+This run used the 1,845-token input with seed 193, one recycle, 20 diffusion steps, and one diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The parent repository ran out of VRAM at startup.
 
 | Metric | Result |
 | --- | ---: |
