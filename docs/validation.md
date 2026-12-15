@@ -156,3 +156,44 @@ identify the cause or timing of their 240 MiB gap.
 These runs show no extra VRAM growing with token count from the precision
 change. They do not measure deep MSAs or the 1,845-token workload near the
 card's capacity.
+
+## Tiled triangle multiplication on the RTX 3050
+
+The December 10 run spent 10,044 of 10,749 seconds in the trunk. Its phase
+log groups several operations together. To isolate triangle multiplication,
+we compared the tiled implementation from `5283c1b` with the optimized
+version on identical synthetic inputs.
+
+The optimized version stores the shared dimension contiguously when it
+writes the projections to host RAM. It keeps the wider tile on the GPU
+while streaming the narrower tiles. In paired 257-token FP32 traces of
+outgoing multiplication, host-to-GPU copies fell from 322.5 to 193.5 MiB
+at about 12.4 GB/s in both cases. GPU direct-copy kernels took 2.0 ms,
+down from 23.0 ms. With 32 × 64 tiles at 1,845 tokens, the loop reads
+one projection once and the other 29 times instead of 58. That gives
+48.7 GiB of uploads per call, down from 95.8 GiB by calculation.
+
+| Tokens | Precision | Outgoing (s), before → after | Incoming (s), before → after | Peak allocated per call (MiB), before → after |
+| ---: | --- | ---: | ---: | ---: |
+| 257 | FP32 | 0.104 → 0.070 | 0.104 → 0.069 | 66.1 → 54.1 |
+| 257 | BF16 | 0.094 → 0.066 | 0.094 → 0.067 | 49.5 → 43.5 |
+| 513 | FP32 | 0.759 → 0.330 | 0.764 → 0.335 | 187.6 → 163.5 |
+| 513 | BF16 | 0.666 → 0.316 | 0.671 → 0.314 | 123.1 → 111.1 |
+| 1,025 | FP32 | 5.610 → 1.846 | 5.742 → 1.859 | 623.6 → 575.6 |
+| 1,025 | BF16 | 4.983 → 1.727 | 4.903 → 1.735 | 365.6 → 341.6 |
+| 1,845 | FP32 | 29.611 → 8.817 | 29.533 → 8.854 | 1,858.3 → 1,771.4 |
+| 1,845 | BF16 | 28.387 → 8.214 | 29.083 → 8.477 | 1,027.3 → 984.1 |
+
+The comparison used PyTorch 2.15.0+cu132, seed 193, batch size one,
+128 channels, eight projection rows and a mask over the last three
+tokens. TF32 and reduced-precision BF16 accumulation were disabled.
+BF16 cases used BF16 inputs and CUDA autocast. Times include projection,
+transfers and the residual update, with CUDA synchronized at both ends.
+The first two sizes report medians of three alternating trials. The two
+larger sizes use one trial per implementation. Peaks include the input
+and report PyTorch allocations.
+
+The complete outputs matched byte for byte in both directions and
+precisions, including extra checks at 256 and 512 tokens. These results
+compare two tiled implementations. Full prediction time and peak device
+memory with the optimization remain unmeasured.
