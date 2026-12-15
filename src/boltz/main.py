@@ -1145,6 +1145,9 @@ def predict(  # noqa: C901, PLR0915, PLR0912
 
     # Ignore matmul precision warning
     torch.set_float32_matmul_precision("highest")
+    if model == "boltz2" and accelerator == "gpu":
+        # Reduced-precision accumulation made pair projections depend on tile size.
+        torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
 
     # Set rdkit pickle logic
     Chem.SetDefaultPickleProperties(Chem.PropertyPickleOptions.AllProps)
