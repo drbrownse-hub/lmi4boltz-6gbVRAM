@@ -12,7 +12,12 @@ Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD
 
 # The project is AI-written. I will try to compensate for it with testing, gradual commits, and extensive documentation.
 
-At present (10 December 2026), this is still unoptimized, as I was more concerned with making it work than with making it work as fast as possible. I will focus on optimizing inference next, hopefully achieving larger speeds.
+## Inference optimizations
+
+- **Triangle multiplication** keeps the wider tile on the GPU and packs the projections in host RAM to avoid repeated GPU rearrangement. At 1,845 synthetic tokens on the RTX 3050, the two BF16 multiplication calls together ran 3.44× as fast as the previous tiled implementation. Peak GPU allocation per call fell from 1,027 to 984 MiB.
+- **Triangle attention** reuses the key and value projections across query tiles and skips the mask addition when all tokens are valid. At the same size, the two BF16 attention calls together took 22.8% less time with no padding and 5.6% less time with three padded tokens. Peak GPU allocation stayed at about 885 MiB per call.
+
+Both optimizations produced bit-for-bit matching outputs in the tested FP32 and BF16 cases. The timings cover isolated operators on synthetic inputs. Full-model timing with these optimizations remains unmeasured. See the [benchmark methods and results](docs/validation.md#tiled-triangle-multiplication-on-the-rtx-3050).
 
 
 ## RTX 3050 (6 GB) benchmark [15.12.2026]
