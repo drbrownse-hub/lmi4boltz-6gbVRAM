@@ -88,3 +88,22 @@ def test_triangle_residual(monkeypatch, op, amp):
     # BF16 output rounding can differ between GEMM shapes.
     tolerance = torch.finfo(torch.bfloat16).eps if amp else 1e-5
     torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("op", ["tri_att_start", "tri_att_end"])
+@torch.no_grad()
+def test_triangle_attention_reuses_key_value_projections(monkeypatch, op):
+    module = getattr(make_layer(), op)
+    _, z, _, mask = make_inputs(11)
+    mask.fill_(1)
+    expected = z + module(z, mask=mask)
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_ROWS", "4")
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "3")
+    key_rows, value_rows = [], []
+    module.mha.linear_k.register_forward_hook(lambda _, args, out: key_rows.append(out.shape[1]))
+    module.mha.linear_v.register_forward_hook(lambda _, args, out: value_rows.append(out.shape[1]))
+
+    triangle_attention_add_(module, z, mask)
+
+    assert key_rows == value_rows == [4, 4, 3]
+    torch.testing.assert_close(z, expected, rtol=1e-5, atol=1e-5)
