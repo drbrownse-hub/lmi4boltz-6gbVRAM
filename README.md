@@ -64,6 +64,39 @@ During development, we compared the tiled operators against untiled references o
 
 Both triangle attention variants passed the CPU check, and all six reported triangle multiplication comparisons passed. These development checks are separate from the 1,845-token GPU sweep. They support numerical agreement on the tested CPU inputs, but do not establish parity at 1,845 tokens.
 
+### Structural comparison with Tamarind Bio
+
+We compared one local low-VRAM Boltz-2 prediction of a 1,845-token protein–ligand complex with five standard Boltz-2 samples from Tamarind Bio. The tetramer alignment used all 1,836 protein Cα atoms and tested all 24 chain assignments. Ligand RMSD was measured after protein alignment, allowing equivalent ligand atoms to swap, without independently fitting the ligand.
+
+| Tamarind sample | Tetramer Cα RMSD (Å) | Mean per-chain Cα RMSD (Å) | Ligand heavy-atom RMSD (Å) | Protein PAE correlation |
+| --- | ---: | ---: | ---: | ---: |
+| 0 (top confidence) | 0.618 | 0.577 | 0.537 | 0.924 |
+| 1 | 0.778 | 0.696 | 1.114 | 0.919 |
+| 2 | 0.701 | 0.666 | 1.229 | 0.916 |
+| 3 | 0.724 | 0.683 | 0.923 | 0.929 |
+| 4 | 0.616 | 0.578 | 3.861 | 0.927 |
+
+| Confidence metric | Local | Tamarind mean (5 samples) | Tamarind range |
+| --- | ---: | ---: | ---: |
+| Overall confidence | 0.9461 | 0.9467 | 0.9457–0.9472 |
+| pTM | 0.9676 | 0.9687 | 0.9673–0.9696 |
+| iPTM | 0.9644 | 0.9649 | 0.9632–0.9657 |
+| Protein iPTM | 0.9654 | 0.9658 | 0.9641–0.9672 |
+| Ligand iPTM | 0.8517 | 0.8459 | 0.7552–0.8825 |
+| Complex pLDDT | 94.15 | 94.21 | 94.08–94.27 |
+| Protein pLDDT | 94.32 | 94.43 | 94.39–94.46 |
+| Ligand pLDDT | 60.33 | 49.27 | 30.53–55.41 |
+| Complex PDE | 0.4235 | 0.4110 | 0.3947–0.4403 |
+
+| Run setting | Local low-VRAM fork | Tamarind Bio |
+| --- | --- | --- |
+| GPU (VRAM capacity) | RTX 3050 (6 GB) | RTX 6000 Ada (48 GB) |
+| Prediction time | ~5 h 47 min | 7 min 33 s |
+| Seed / recycles | 193 / 3 | 193 / 3 |
+| MSA depth | 512 rows; subsampled to 256 | 14,900 rows in exported MSA |
+| Diffusion samples | 1 | 5 from one seeded run |
+
+The local tetramer was within 0.78 Å Cα RMSD of all five Tamarind samples. Ligand RMSD was below 2 Å in four of five, including 0.54 Å against the top-confidence sample. This is structural agreement on one input, not a controlled equivalence or speed benchmark: the MSA, sample count, and hardware differed.
 
 # Below is original repo description.
 
