@@ -1,7 +1,4 @@
-import os
-import pickle
-from dataclasses import asdict
-import pprint
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -11,13 +8,8 @@ import unittest
 
 from lightning_fabric import seed_everything
 
-from boltz.main import MODEL_URL
-from boltz.model.model import Boltz1
-
-import test_utils
-
-tests_dir = os.path.dirname(os.path.abspath(__file__))
-test_data_dir = os.path.join(tests_dir, "data")
+from boltz.main import get_cache_path
+from boltz.model.models.boltz1 import Boltz1
 
 
 @pytest.mark.regression
@@ -25,21 +17,14 @@ class RegressionTester(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        cache = os.path.expanduser("~/.boltz")
-        checkpoint_url = MODEL_URL
-        model_name = checkpoint_url.split("/")[-1]
-        checkpoint = os.path.join(cache, model_name)
-        if not os.path.exists(checkpoint):
-            test_utils.download_file(checkpoint_url, checkpoint)
+        checkpoint = Path(get_cache_path()).expanduser() / "boltz1_conf.ckpt"
+        fixture = Path(__file__).parent / "data" / "ligand_regression_feats.pkl"
+        for path in (checkpoint, fixture):
+            if not path.is_file():
+                raise unittest.SkipTest(f"Optional local Boltz-1 asset missing: {path}")
 
-        regression_feats_path = os.path.join(
-            test_data_dir, "ligand_regression_feats.pkl"
-        )
-        if not os.path.exists(regression_feats_path):
-            regression_feats_url = "https://www.dropbox.com/scl/fi/1avbcvoor5jcnvpt07tp6/ligand_regression_feats.pkl?rlkey=iwtm9gpxgrbp51jbizq937pqf&st=jnbky253&dl=1"
-            test_utils.download_file(regression_feats_url, regression_feats_path)
-
-        regression_feats = torch.load(regression_feats_path, map_location=device)
+        # The opt-in fixture includes pickle data. Use a trusted local copy.
+        regression_feats = torch.load(fixture, map_location=device, weights_only=False)
         model_module: nn.Module = Boltz1.load_from_checkpoint(
             checkpoint, map_location=device
         )
