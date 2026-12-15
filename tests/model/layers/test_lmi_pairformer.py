@@ -44,6 +44,7 @@ def test_pairformer_tiling(monkeypatch, n):
         if n == 37:
             monkeypatch.setenv(key, "37")
     monkeypatch.setenv("LMI_BULK_ROWS", "8")
+    monkeypatch.setenv("BOLTZ_TRI_ROWS", "32")
     monkeypatch.setenv("BOLTZ_TRI_COLS", "16")
     monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "13")
 
@@ -72,6 +73,7 @@ def test_triangle_residual(monkeypatch, op, amp):
     layer = make_layer()
     _, z, _, mask = make_inputs(37)
     module = getattr(layer, op)
+    monkeypatch.setenv("BOLTZ_TRI_ROWS", "8")
     monkeypatch.setenv("BOLTZ_TRI_COLS", "16")
     monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "13")
     actual = z.clone()

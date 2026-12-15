@@ -24,31 +24,37 @@ def triangle_add_(module, z, mask, incoming=False):
     m = mask.transpose(1, 2) if incoming else mask
     # The upstream fallback stores the gated projections in FP32 before
     # its einsum. Keep that behavior, including the mask multiplication.
-    a = torch.empty((batch, n, n, d), dtype=torch.float32, device="cpu")
+    # Store k contiguously once so each contraction can use it without repacking.
+    a = torch.empty((batch, n, d, n), dtype=torch.float32, device="cpu")
     b = torch.empty_like(a)
     for i in range(0, n, pr):
         ie = min(n, i + pr)
         q = module.norm_in(x[:, i:ie])
         p = (module.p_in(q) * module.g_in(q).sigmoid()).float()
         p.mul_(m[:, i:ie].unsqueeze(-1))
-        a[:, i:ie].copy_(p[..., :d])
-        b[:, i:ie].copy_(p[..., d:])
+        a[:, i:ie].copy_(p[..., :d].transpose(-1, -2))
+        b[:, i:ie].copy_(p[..., d:].transpose(-1, -2))
         del q, p
 
-    # Each tile reads all k values, and its output gate reads the original
-    # z for that tile. Other tiles are independent once a/b are cached.
-    for i in range(0, n, ir):
-        ie = min(n, i + ir)
-        ai = a[:, i:ie].to(dev)
-        for j in range(0, n, jr):
-            je = min(n, j + jr)
-            bj = b[:, j:je].to(dev)
-            t = torch.einsum("bikd,bjkd->bijd", ai, bj)
-            del bj
-            target = z[:, i:ie, j:je]
+    # Keep the wider tile on device to minimize passes over the other operand.
+    columns_first = jr > ir
+    outer, outer_step, inner_step = (b, jr, ir) if columns_first else (a, ir, jr)
+    for start in range(0, n, outer_step):
+        fixed = slice(start, start + outer_step)
+        cached = outer[:, fixed].to(dev)
+        for offset in range(0, n, inner_step):
+            streamed = slice(offset, offset + inner_step)
+            if columns_first:
+                ai, bj = a[:, streamed].to(dev), cached
+                target = z[:, streamed, fixed]
+            else:
+                ai, bj = cached, b[:, streamed].to(dev)
+                target = z[:, fixed, streamed]
+            t = torch.einsum("bidk,bjdk->bijd", ai, bj)
+            del ai, bj
             gate = module.g_out(module.norm_in(target)).sigmoid()
             update = module.p_out(module.norm_out(t)) * gate
             target.add_(update)
             del t, gate, update, target
-        del ai
+        del cached
     return z
