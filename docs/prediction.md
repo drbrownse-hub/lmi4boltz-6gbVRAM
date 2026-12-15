@@ -345,3 +345,44 @@ N[C@@H](Cc1ccc(O)cc1)C(=O)O
 ## Troubleshooting
 
  - When running on old NVIDIA GPUs, you may encounter an error related to the `cuequivariance` library. In this case, you should run the model with the `--no_kernels` flag, which will disable the use of the `cuequivariance` library and allow the model to run without it. This may result in slightly lower performance, but it will allow you to run the model on older hardware.
+
+## 6 GB Boltz-2 inference
+
+Several memory changes apply automatically in evaluation with gradients disabled. Two additional settings default to `0`. Set `LMI_BULK_RESIDENCY=1` to move inactive modules to RAM between stages and `LMI_BULK_CPU_HEADS=1` to run the final confidence heads on the CPU. The confidence Pairformer still uses the GPU. Use `--no_kernels` for comparisons with the reported non-fused baseline.
+
+The Boltz-2 GPU CLI disables reduced-precision BF16 matmul accumulation. It
+still uses BF16 mixed precision. This setting reduces tile-size-dependent
+differences observed on the RTX 3050 and is checked when resuming.
+
+| Setting | Default | Unit or meaning |
+| --- | --- | --- |
+| `BOLTZ_TRI_MIN_TOKENS`, `BOLTZ_TRI_ATTN_MIN_TOKENS`, `BOLTZ_TRANSITION_MIN_TOKENS` | `128` each | Token threshold for the corresponding tiled operator. `0` disables that path. |
+| `BOLTZ_TRI_PROJECT_ROWS`, `BOLTZ_TRI_ROWS`, `BOLTZ_TRI_COLS` | `8`, `32`, `64` | Triangle multiplication projection rows, output rows and output columns |
+| `BOLTZ_TRI_ATTN_ROWS`, `BOLTZ_TRI_ATTN_QUERIES`, `BOLTZ_TRI_ATTN_BIAS_ROWS` | `1`, `256`, `8` | Attention anchor rows, query tokens and bias rows |
+| `BOLTZ_REL_POS_ROWS`, `BOLTZ_CONTACT_ROWS`, `BOLTZ_RECYCLE_ROWS`, `BOLTZ_TEMPLATE_ROWS`, `BOLTZ_TEMPLATE_AGG_ROWS`, `BOLTZ_TRANSITION_ROWS` | `8` each | Pair tensor rows per block |
+| `LMI_BULK_ROWS` | `8` | Block rows for streamed operations. `0` disables the bulk paths that check this flag. |
+| `LMI_BULK_MSA_SEQS`, `LMI_BULK_OPM_COLS`, `LMI_BULK_ATTN_ROWS` | `16`, `512`, `32` | MSA sequence rows, outer-product columns and attention queries per block |
+| `LMI_BULK_MAP_ROWS`, `LMI_BULK_ATOM_WINDOWS` | `128`, `8` | Atom-to-token map rows and atom windows per block |
+
+The benchmark covers a single GPU and one structure sample. The 6 GB evidence does not establish support for other hardware, real templates, affinity or multiple samples.
+
+### Restart an interrupted prediction
+
+Restart supports single-GPU, batch-size-one Boltz-2 structure and confidence inference with residency enabled. Use one target and one process per private restart directory. Start a new run with an empty directory.
+
+```bash
+export LMI_BULK_RESIDENCY=1
+export LMI_BULK_CPU_HEADS=1
+export LMI_CKPT_DIR=$(mktemp -d)
+boltz predict examples/prot_no_msa.yaml --out_dir ./restart-example --no_kernels --seed 193
+```
+
+After an interruption, reuse the same directory, input, model, output location and settings. Set the resume flag and repeat the prediction.
+
+```bash
+LMI_CKPT_RESUME=1 boltz predict examples/prot_no_msa.yaml --out_dir ./restart-example --no_kernels --seed 193
+```
+
+The first, every fourth and final trunk layer in each recycle are saved by default. Change the interval with `LMI_CKPT_EVERY`. After diffusion completes, a separate save permits restarting from confidence. The actual loaded weights identify a format 2 checkpoint. The old `LMI_CKPT_WEIGHTS` setting is obsolete. Use the same code and memory settings for restart validation. The explicit `LMI_CKPT_ALLOW_CODE_CHANGE=1` override bypasses only the code and memory settings check.
+
+Keep restart files private and load only files you created. Format 1 files may contain credentials. See the [README](../README.md) for legacy handling.
