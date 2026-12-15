@@ -14,8 +14,8 @@ Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD
 
 At present (10 December 2026), this is still unoptimized, as I was more concerned with making it work than with making it work as fast as possible. I will focus on optimizing inference next, hopefully achieving larger speeds.
 
-#[15.12.2026]
-## RTX 3050 (6 GB) benchmark
+
+## RTX 3050 (6 GB) benchmark [15.12.2026]
 
 ### End-to-end Boltz-2 inference
 
