@@ -125,3 +125,34 @@ PAE difference and 0.3421 Å maximum PDE difference. Disabling it throughout
 the fork prediction reduced these differences to 0.00133 Å, 0.1538 Å and
 0.0692 Å respectively with the same tiling settings. The CLI now applies
 that policy.
+
+## VRAM impact of the BF16 accumulation change
+
+The initial 117-token diagnostic reported a 240 MiB difference in sampled
+device-wide VRAM. A controlled rerun on the same RTX 3050 measured CUDA
+allocator peaks and sampled NVIDIA's per-process counter about every 36 ms.
+The reduced-precision setting was the only change within each pair. The
+input batch hashes matched, and NVIDIA reported no competing compute process.
+The sweep used one MSA row, one trunk pass, four diffusion steps, one sample,
+stage-aware residency and GPU confidence heads. Each run used a fresh process.
+
+| Tokens | Peak allocated (MiB) | Peak reserved (MiB) | Peak sampled process (MiB) | Change in all three counters with the fix (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 117 | 1,942.476 | 1,954 | 2,042 | 0 |
+| 234 | 1,964.756 | 1,972 | 2,060 | 0 |
+| 351 | 1,999.984 | 2,012 | 2,100 | 0 |
+| 468 | 2,048.152 | 2,052 | 2,140 | 0 |
+
+The separate 117-token rerun with the original one recycle and 20 steps
+also gave identical peaks. Lightning's model and batch transfer set the
+overall peak in both cases. MSA, Pairformer, diffusion and confidence
+allocator peaks matched within each pair. The retained allocator traces
+also recorded the same cuBLAS workspace allocation sizes and counts for
+both settings. The sampler catches the initial period above 2,000 MiB
+over roughly 286 ms. Resampling the trace at 500 ms missed that window
+for about 36% of sample offsets. The older device-wide samples cannot
+identify the cause or timing of their 240 MiB gap.
+
+These runs show no extra VRAM growing with token count from the precision
+change. They do not measure deep MSAs or the 1,845-token workload near the
+card's capacity.
