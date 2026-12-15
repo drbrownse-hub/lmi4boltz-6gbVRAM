@@ -14,6 +14,47 @@ Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD
 
 At present (10 December 2026), this is still unoptimized, as I was more concerned with making it work than with making it work as fast as possible. I will focus on optimizing inference next, hopefully achieving larger speeds.
 
+#[15.12.2026]
+## RTX 3050 (6 GB) benchmark
+
+### End-to-end Boltz-2 inference
+
+Both runs used the same 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads.
+
+| Metric | Upstream LMI4Boltz (`ee32773`) | This fork (`0cf590e`) |
+| --- | ---: | ---: |
+| Result | CUDA OOM; input skipped | Completed |
+| Failed inputs | 1 of 1 | 0 of 1 |
+| Wall time | 23.1 s to exit after OOM | 2 h 59 min 9 s |
+| Peak sampled GPU memory (device-wide) | 5,740 MiB | 5,308 MiB |
+| Peak sampled host RAM (process RSS) | 7.4 GiB before failure | 19.0 GiB |
+
+The upstream run exited with code 0 despite skipping the input. This is a **fit test, not a speedup or output-equivalence benchmark**: only the fork completed.
+
+### Triangle operator microbenchmarks
+
+Synthetic FP32 inputs, batch size 1, 128 pair channels, TF32 disabled. GPU memory below is peak **PyTorch allocated** memory, not device-wide usage. `tri_out` / `tri_in` are outgoing/incoming triangle multiplication; `attn_start` / `attn_end` are starting-/ending-node triangle attention.
+
+| Operator | Tokens | Reference GPU (MiB) | Tiled GPU (MiB) | Reference (s) | Tiled (s) | Parity | Max abs. error |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| `tri_out` | 257 | 234.5 | 66.1 | 0.025 | 0.107 | pass (all) | 0 |
+| `tri_in` | 257 | 234.5 | 66.1 | 0.024 | 0.107 | pass (all) | 0 |
+| `attn_start` | 257 | 139.6 | 44.3 | 0.039 | 0.066 | pass (all) | 4.77e-07 |
+| `attn_end` | 257 | 139.6 | 44.3 | 0.037 | 0.062 | pass (all) | 4.77e-07 |
+| `tri_out` | 513 | 910.5 | 187.6 | 0.145 | 0.820 | pass (sampled) | 0 |
+| `tri_in` | 513 | 910.5 | 187.6 | 0.142 | 0.824 | pass (sampled) | 0 |
+| `attn_start` | 513 | 536.9 | 145.5 | 0.310 | 0.417 | pass (sampled) | 2.38e-07 |
+| `attn_end` | 513 | 536.9 | 145.5 | 0.309 | 0.414 | pass (sampled) | 2.38e-07 |
+| `tri_out` | 1,025 | 3,608.5 | 623.6 | 0.429 | 5.619 | pass (sampled) | 0 |
+| `tri_in` | 1,025 | 3,608.5 | 623.6 | 0.432 | 5.610 | pass (sampled) | 0 |
+| `attn_start` | 1,025 | 2,111.4 | 548.2 | 1.723 | 1.958 | pass (sampled) | 2.38e-07 |
+| `attn_end` | 1,025 | 2,111.4 | 548.2 | 1.730 | 1.985 | pass (sampled) | 2.38e-07 |
+| `tri_out` | 1,845 | OOM | 1,858.3 | n/a | 30.842 | Not compared | n/a |
+| `tri_in` | 1,845 | OOM | 1,858.3 | n/a | 30.540 | Not compared | n/a |
+| `attn_start` | 1,845 | OOM | 1,745.7 | n/a | 10.431 | Not compared | n/a |
+| `attn_end` | 1,845 | OOM | 1,745.7 | n/a | 10.509 | Not compared | n/a |
+
+Parity used `atol=rtol=1e-3`: every element at 257 tokens and 34,848 deterministic samples per operator at 513 and 1,025 tokens. All 12 comparable pairs passed. At 1,845 tokens, all four tiled operators completed and all four references ran out of memory, so parity was not measured at that size. The tiled operators were slower wherever both versions finished.
 
 
 
