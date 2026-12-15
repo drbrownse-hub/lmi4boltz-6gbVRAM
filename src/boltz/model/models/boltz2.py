@@ -523,6 +523,9 @@ class Boltz2(LightningModule):
                     "triangle_mult_gate_nchunks": triangle_mult_gate_nchunks,
                     "chunk_size_threshold": chunk_size_threshold,
                     "use_kernels": self.use_kernels,
+                    "bf16_reduced_precision_reduction": (
+                        torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+                    ),
                     "autocast_dtype": (
                         str(z_init.dtype) if torch.is_autocast_enabled() else None
                     ),
