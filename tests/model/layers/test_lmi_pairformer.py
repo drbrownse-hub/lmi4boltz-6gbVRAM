@@ -1,0 +1,88 @@
+import pytest
+import torch
+
+from boltz.model.layers import pairformer
+from boltz.model.layers.lmi_tiled_triangle import triangle_add_
+from boltz.model.layers.lmi_tiled_triangle_attention import triangle_attention_add_
+
+
+def make_layer():
+    torch.manual_seed(177)
+    layer = pairformer.PairformerLayer(
+        32, 16, num_heads=4, pairwise_head_width=8, pairwise_num_heads=2, v2=True,
+    ).eval()
+    for weight in layer.parameters():
+        if weight.ndim > 1:
+            weight.normal_(0, 0.12)
+    return layer
+
+
+def make_inputs(n):
+    s, z = torch.randn(1, n, 32), torch.randn(1, n, n, 16)
+    mask = torch.ones(1, n)
+    mask[:, -3:] = 0
+    return s, z, mask, mask[:, :, None] * mask[:, None, :]
+
+
+@pytest.mark.parametrize("n", [37, 127, 128, 129])
+@torch.no_grad()
+def test_pairformer_tiling(monkeypatch, n):
+    layer = make_layer()
+    s, z, mask, pair = make_inputs(n)
+    keys = ("BOLTZ_TRI_MIN_TOKENS", "BOLTZ_TRI_ATTN_MIN_TOKENS",
+            "BOLTZ_TRANSITION_MIN_TOKENS")
+    for key in keys:
+        monkeypatch.setenv(key, "0")
+    monkeypatch.setenv("LMI_BULK_ROWS", "0")
+
+    def forward():
+        return layer(s.clone(), z.clone(), mask, pair, chunk_size_tri_attn=8)
+
+    expected = forward()
+    for key in keys:
+        monkeypatch.delenv(key)
+        if n == 37:
+            monkeypatch.setenv(key, "37")
+    monkeypatch.setenv("LMI_BULK_ROWS", "8")
+    monkeypatch.setenv("BOLTZ_TRI_COLS", "16")
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "13")
+
+    calls = []
+
+    def multiply(*args, **kwargs):
+        calls.append("multiply")
+        return triangle_add_(*args, **kwargs)
+
+    def attend(*args, **kwargs):
+        calls.append("attend")
+        return triangle_attention_add_(*args, **kwargs)
+
+    monkeypatch.setattr(pairformer, "_lmi_triangle_add", multiply)
+    monkeypatch.setattr(pairformer, "_lmi_attn_add", attend)
+    for result, reference in zip(forward(), expected):
+        assert torch.isfinite(result).all()
+        torch.testing.assert_close(result, reference, rtol=1e-5, atol=1e-5)
+    assert calls == ([] if n == 127 else ["multiply", "multiply", "attend", "attend"])
+
+
+@pytest.mark.parametrize("op", ["tri_mul_out", "tri_mul_in", "tri_att_start", "tri_att_end"])
+@pytest.mark.parametrize("amp", [False, True])
+@torch.no_grad()
+def test_triangle_residual(monkeypatch, op, amp):
+    layer = make_layer()
+    _, z, _, mask = make_inputs(37)
+    module = getattr(layer, op)
+    monkeypatch.setenv("BOLTZ_TRI_COLS", "16")
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "13")
+    actual = z.clone()
+    with torch.autocast("cpu", dtype=torch.bfloat16, enabled=amp):
+        expected = z + module(z.clone(), mask=mask)
+        if "mul" in op:
+            triangle_add_(module, actual, mask, incoming=op.endswith("_in"))
+        else:
+            triangle_attention_add_(module, actual, mask)
+    assert torch.isfinite(actual).all()
+    assert not torch.equal(z, expected)
+    # BF16 output rounding can differ between GEMM shapes.
+    tolerance = torch.finfo(torch.bfloat16).eps if amp else 1e-5
+    torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
