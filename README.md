@@ -8,7 +8,7 @@ Once they are ready, I will post benchmarks in full.
 
 Is it practical? Not really. But I did have a use case for it, so maybe you will too - not everyone has the hardware.
 
-Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD of 0.61–0.77 Å after matching chains. The MSA settings differed: locally I capped the MSA at 512 sequences and subsampled to 256, while the Tamarind MSA contained about 15,200 sequences.
+Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD of 0.61–0.77 Å after matching chains. The local MSA was capped at 512 sequences and subsampled to 256. The Tamarind MSA depth was reported as about 15,200, while the exported MSA counted 14,900 rows. The difference remains unresolved.
 
 # The project is AI-written. I will try to compensate for it with testing, gradual commits, and extensive documentation.
 
@@ -19,7 +19,7 @@ At present (10 December 2026), this is still unoptimized, as I was more concerne
 
 ### End-to-end Boltz-2 inference
 
-The run used the same 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The original repo OOMs on start-up
+This one-recycle run used the 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The original repo OOMs on start-up
 
 | Metric | Result |
 | --- | ---: |
@@ -98,7 +98,20 @@ We compared one local low-VRAM Boltz-2 prediction of a 1,845-token protein–lig
 
 The local tetramer was within 0.78 Å Cα RMSD of all five Tamarind samples. Ligand RMSD was below 2 Å in four of five, including 0.54 Å against the top-confidence sample. This is structural agreement on one input, not a controlled equivalence or speed benchmark: the MSA, sample count, and hardware differed.
 
-# Below is original repo description.
+## Quick start for the 6 GB fork
+
+```bash
+git clone --branch lmi4boltz https://github.com/drbrownse-hub/lmi4boltz-6gbVRAM.git
+cd lmi4boltz-6gbVRAM
+python -m pip install .
+LMI_BULK_RESIDENCY=1 LMI_BULK_CPU_HEADS=1 boltz predict examples/prot_no_msa.yaml --no_kernels
+```
+
+Use a CUDA-enabled PyTorch environment. The example uses a small public input and a local empty MSA. The 1,845-token benchmark used about 19 GiB of process memory, so plan for host RAM as well as VRAM. See [prediction settings](docs/prediction.md#6-gb-boltz-2-inference) for restart instructions and [validation](docs/validation.md) for the comparison procedure.
+
+**Existing restart files may contain MSA credentials.** Keep legacy files private and rotate any credentials exposed by a shared copy. Format 2 omits CLI and environment credentials and checks the loaded model state. To continue a trusted format 1 run, use its original revision and environment. Only open restart files you created because deserialization uses pickle. Files already tracked by Git stay tracked even if they match an ignore rule.
+
+## Parent LMI4Boltz documentation
 
 # Low Memory Inference for Boltz (LMI4Boltz)
 
@@ -125,7 +138,7 @@ This allows for:
 
 Figure 1 (A) Execution time required to predict the structure of an increasing number of ubiquitin subunits using each of the Boltz-2 implementations (inset: lDDT of the PDB test set for LMI4Boltz compared with the original Boltz-2 implementation). (B) Maximum number of tokens able to be predicted before registering an out-of-memory error with 24GB VRAM. (C) Wall time required to predict the structure of 21 ubiquitin subunits (1596 tokens).
 
-## Quick Start
+## Parent quick start
 
 1. **Clone the repository:**
    ```bash
