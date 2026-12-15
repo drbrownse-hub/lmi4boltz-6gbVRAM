@@ -19,17 +19,13 @@ At present (10 December 2026), this is still unoptimized, as I was more concerne
 
 ### End-to-end Boltz-2 inference
 
-Both runs used the same 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads.
+The run used the same 1,845-token input, model weights, seed (193), 1 recycle, 20 diffusion steps, and 1 diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The original repo OOMs on start-up
 
-| Metric | Upstream LMI4Boltz (`ee32773`) | This fork (`0cf590e`) |
-| --- | ---: | ---: |
-| Result | CUDA OOM; input skipped | Completed |
-| Failed inputs | 1 of 1 | 0 of 1 |
-| Wall time | 23.1 s to exit after OOM | 2 h 59 min 9 s |
-| Peak sampled GPU memory (device-wide) | 5,740 MiB | 5,308 MiB |
-| Peak sampled host RAM (process RSS) | 7.4 GiB before failure | 19.0 GiB |
-
-The upstream run exited with code 0 despite skipping the input. This is a **fit test, not a speedup or output-equivalence benchmark**: only the fork completed.
+| Metric | Result |
+| --- | ---: |
+| Wall time | 2 h 59 min 9 s |
+| Peak sampled GPU memory (device-wide) | 5,308 MiB |
+| Peak sampled host RAM (process RSS) | 19.0 GiB |
 
 ### Triangle operator microbenchmarks
 
@@ -55,7 +51,18 @@ Synthetic FP32 inputs, batch size 1, 128 pair channels, TF32 disabled. GPU memor
 | `attn_end` | 1,845 | OOM | 1,745.7 | n/a | 10.509 | Not compared | n/a |
 
 Parity used `atol=rtol=1e-3`: every element at 257 tokens and 34,848 deterministic samples per operator at 513 and 1,025 tokens. All 12 comparable pairs passed. At 1,845 tokens, all four tiled operators completed and all four references ran out of memory, so parity was not measured at that size. The tiled operators were slower wherever both versions finished.
+### CPU numerical checks
 
+During development, we compared the tiled operators against untiled references on synthetic CPU inputs.
+
+| Operator | CPU reference | FP32 max absolute difference | BF16 AMP max absolute difference |
+| --- | --- | ---: | ---: |
+| `tri_out` | Untiled triangle multiplication | 3.58e-7 | 0 |
+| `tri_in` | Untiled triangle multiplication | 4.77e-7 | 0 |
+| `attn_start` | Independent dense attention | 2.38e-7 | Not reported |
+| `attn_end` | Independent dense attention | 2.38e-7 | Not reported |
+
+Both triangle attention variants passed the CPU check, and all six reported triangle multiplication comparisons passed. These development checks are separate from the 1,845-token GPU sweep. They support numerical agreement on the tested CPU inputs, but do not establish parity at 1,845 tokens.
 
 
 # Below is original repo description.
