@@ -197,3 +197,41 @@ The complete outputs matched byte for byte in both directions and
 precisions, including extra checks at 256 and 512 tokens. These results
 compare two tiled implementations. Full prediction time and peak device
 memory with the optimization remain unmeasured.
+
+## Tiled triangle attention on the RTX 3050
+
+At 1,845 tokens, eight query tiles share one set of key and value
+projections per anchor row. Query projections retain their original
+tile sizes. When every entry of the mask equals one, eager execution
+also skips adding a zero bias to every attention score. The mask check
+synchronizes once per operator. During compilation or CUDA graph capture,
+the operator applies the mask directly.
+
+The table sums the median times for starting-node and ending-node
+attention. Each implementation ran twice per direction in alternating
+order against the tiled code from `5283c1b`. The padded cases masked
+the last three tokens along both axes.
+
+| Tokens | Precision | Padding | Before (s) | After (s) | Time saved |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 1,025 | FP32 | None | 3.694 | 2.938 | 20.5% |
+| 1,025 | FP32 | 3 tokens | 3.701 | 3.441 | 7.0% |
+| 1,025 | BF16 | None | 2.149 | 1.681 | 21.8% |
+| 1,025 | BF16 | 3 tokens | 2.172 | 2.039 | 6.1% |
+| 1,845 | FP32 | None | 20.562 | 16.307 | 20.7% |
+| 1,845 | FP32 | 3 tokens | 20.555 | 19.022 | 7.5% |
+| 1,845 | BF16 | None | 10.837 | 8.364 | 22.8% |
+| 1,845 | BF16 | 3 tokens | 10.839 | 10.233 | 5.6% |
+
+The synthetic inputs used seed 193, batch size one, 128 channels and
+four heads. The tile sizes were one anchor row, 256 queries and eight
+bias rows. PyTorch 2.15.0+cu132 ran with TF32 and reduced-precision BF16
+accumulation disabled. BF16 cases used BF16 inputs and CUDA autocast.
+CUDA synchronization bracketed each call. At 1,845 tokens, peak PyTorch
+allocation per call stayed within 0.01 MiB of baseline at 884.8 MiB
+for BF16 and 1,746.0 MiB for FP32, including both sets of weights.
+
+Complete outputs matched byte for byte in all 40 combinations of size
+(256, 257, 513, 1,025 and 1,845), direction, precision and padding.
+The three smaller sizes used three trials each. These timings cover
+the isolated attention operators. Full prediction timing remains unmeasured.
