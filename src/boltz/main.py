@@ -1348,6 +1348,7 @@ def predict(  # noqa: C901, PLR0915, PLR0912
                 checkpoint = cache / "boltz1_conf.ckpt"
 
         predict_args = {
+            "seed": seed,
             "recycling_steps": recycling_steps,
             "sampling_steps": sampling_steps,
             "diffusion_samples": diffusion_samples,

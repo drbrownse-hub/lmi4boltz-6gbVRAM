@@ -1,4 +1,5 @@
 import gc
+import os
 from typing import Any, Optional
 
 import numpy as np
@@ -44,8 +45,6 @@ from boltz.model.layers import lmi_checkpoint as _lmi_ckpt
 
 # LMI_RECYCLE_CHUNK_PATCH
 def _lmi_recycle_pair_rows(z_init, z, z_norm, z_recycle):
-    import os
-
     rows = max(1, int(os.environ.get(
         "BOLTZ_RECYCLE_ROWS", "8"
     )))
@@ -504,7 +503,50 @@ class Boltz2(LightningModule):
             # Compute pairwise mask
             mask = feats["token_pad_mask"].float()
             pair_mask = mask[:, :, None] * mask[:, None, :]
-            _lmi_session = _lmi_ckpt.start(self, feats, {'recycling_steps': recycling_steps, 'num_sampling_steps': num_sampling_steps, 'diffusion_samples': diffusion_samples, 'max_parallel_samples': max_parallel_samples, 'run_confidence_sequentially': run_confidence_sequentially, 'chunk_size_transition_z': chunk_size_transition_z, 'chunk_size_transition_msa': chunk_size_transition_msa, 'chunk_size_outer_product': chunk_size_outer_product, 'chunk_size_tri_attn': chunk_size_tri_attn, 'triangle_mult_gate_nchunks': triangle_mult_gate_nchunks, 'chunk_size_threshold': chunk_size_threshold}, s_inputs, s_init, z_init)
+            _lmi_session = None
+            if os.getenv("LMI_CKPT_DIR"):
+                sampler = self.structure_module
+                restart_config = {
+                    "seed": (self.predict_args or {}).get("seed"),
+                    "recycling_steps": recycling_steps,
+                    "num_sampling_steps": (
+                        sampler.num_sampling_steps
+                        if num_sampling_steps is None else num_sampling_steps
+                    ),
+                    "diffusion_samples": diffusion_samples,
+                    "max_parallel_samples": max_parallel_samples,
+                    "run_confidence_sequentially": run_confidence_sequentially,
+                    "chunk_size_transition_z": chunk_size_transition_z,
+                    "chunk_size_transition_msa": chunk_size_transition_msa,
+                    "chunk_size_outer_product": chunk_size_outer_product,
+                    "chunk_size_tri_attn": chunk_size_tri_attn,
+                    "triangle_mult_gate_nchunks": triangle_mult_gate_nchunks,
+                    "chunk_size_threshold": chunk_size_threshold,
+                    "use_kernels": self.use_kernels,
+                    "autocast_dtype": (
+                        str(z_init.dtype) if torch.is_autocast_enabled() else None
+                    ),
+                    "diffusion": {
+                        key: getattr(sampler, key)
+                        for key in (
+                            "gamma_0", "gamma_min", "noise_scale", "rho",
+                            "step_scale", "sigma_min", "sigma_max", "sigma_data",
+                            "alignment_reverse_diff",
+                        )
+                    },
+                    "steering": {
+                        key: self.steering_args[key]
+                        for key in (
+                            "fk_steering", "num_particles", "fk_lambda",
+                            "fk_resampling_interval", "physical_guidance_update",
+                            "contact_guidance_update", "num_gd_steps",
+                        )
+                        if self.steering_args and key in self.steering_args
+                    },
+                }
+                _lmi_session = _lmi_ckpt.start(
+                    self, feats, restart_config, s_inputs, s_init, z_init
+                )
             if _lmi_session is not None and _lmi_session.resume_sample:
                 del s, z, s_inputs, s_init, z_init, mask, pair_mask
                 _bulk.phase(self, "confidence", feats["token_pad_mask"].device)
