@@ -195,8 +195,7 @@ and report PyTorch allocations.
 
 The complete outputs matched byte for byte in both directions and
 precisions, including extra checks at 256 and 512 tokens. These results
-compare two tiled implementations. Full prediction time and peak device
-memory with the optimization remain unmeasured.
+compare two tiled implementations.
 
 ## Tiled triangle attention on the RTX 3050
 
@@ -234,4 +233,50 @@ for BF16 and 1,746.0 MiB for FP32, including both sets of weights.
 Complete outputs matched byte for byte in all 40 combinations of size
 (256, 257, 513, 1,025 and 1,845), direction, precision and padding.
 The three smaller sizes used three trials each. These timings cover
-the isolated attention operators. Full prediction timing remains unmeasured.
+the isolated attention operators.
+
+## Paired BF16 tiles for triangle multiplication
+
+The baseline here is the packed FP32 host cache from `e204619`. During
+eager CUDA autocast, a binary mask preserves the values of BF16 projections.
+The operator can therefore store them in BF16 and transfer two adjacent
+tiles together. Each contraction still uses the configured tile size.
+Fractional masks and FP32 projections keep the FP32 cache.
+
+| Tokens | Baseline (s) | Paired BF16 (s) | Speedup | Peak allocated per call (MiB), before → after |
+| ---: | ---: | ---: | ---: | ---: |
+| 513 | 0.6371 | 0.3581 | 1.78× | 111.1 → 97.6 |
+| 1,025 | 3.5161 | 1.6465 | 2.14× | 341.6 → 312.1 |
+| 1,845 | 16.5033 | 6.6219 | 2.49× | 984.1 → 928.9 |
+
+Times sum the outgoing and incoming medians from three alternating trials
+per implementation and direction. Each timed call included the mask check,
+projection, transfers and residual update, with CUDA synchronized at both
+ends. The RTX 3050 ran PyTorch 2.15.0+cu132 with BF16 inputs and autocast,
+TF32 and reduced-precision BF16 accumulation disabled, seed 193, batch size
+one, 128 channels and the last three tokens masked. All outputs matched
+the baseline byte for byte.
+
+At 1,845 tokens with eight projection rows and 32 × 64 compute tiles,
+the number of passes over the streamed operand falls from 29 to 15.
+Including one pass over the cached operand, calculated host-to-GPU
+traffic falls from 48.7 to 13.0 GiB per multiplication. The two host
+projection buffers together shrink from 3.25 to 1.62 GiB.
+
+## End-to-end RTX 3050 benchmark
+
+Both runs used the same 1,845-token input, model weights, seed 193,
+one recycle, 20 diffusion steps, one sample and BF16 autocast. Both
+used stage-aware offloading and CPU confidence heads with fused kernels
+disabled. The baseline ran at `0cf590e`. The December 15 rerun used
+`9ab5a72` plus the triangle optimization patch. The comparison measures
+the combined changes since the baseline.
+
+| Metric | Baseline | Optimized |
+| --- | ---: | ---: |
+| Wall time | 10,748.76 s | 2,735.07 s |
+| Trunk time | 10,044.34 s | 2,487.04 s |
+| Peak sampled device memory | 5,308 MiB | 4,812 MiB |
+
+The wall-time speedup was 3.93×. GPU memory was sampled approximately
+once per second and covers all allocations on the device.
