@@ -280,3 +280,35 @@ the combined changes since the baseline.
 
 The wall-time speedup was 3.93×. GPU memory was sampled approximately
 once per second and covers all allocations on the device.
+
+## Grouped BF16 attention queries on the RTX 3050
+
+At 1,845 tokens, the default CUDA BF16 path now processes each anchor
+row in groups of 1,024, 768 and 53 queries. This reduces the number of
+query blocks across both attention directions from 29,520 to 11,070.
+Each query still attends to every key. Keeping the last partial tile
+separate avoids a rounding difference observed when processing all
+1,025 queries in a single block.
+
+| Padding | 256 queries per tile (s) | Grouped queries (s) | Time saved |
+| --- | ---: | ---: | ---: |
+| None | 8.31 | 6.77 | 18.6% |
+| 3 tokens | 10.24 | 8.62 | 15.8% |
+
+These are sums of the starting-node and ending-node medians from two
+alternating trials per implementation and direction. The comparison used
+the tiled attention code from `a92abde`, seed 193, batch size one, 128
+channels, four heads, BF16 inputs and CUDA autocast. TF32 and reduced-
+precision BF16 accumulation were disabled. CUDA synchronization bracketed
+each call. The padded case masked the final three tokens on both axes.
+
+Complete outputs matched byte for byte in both directions with and
+without padding. Peak PyTorch allocation per call, including the input,
+rose from 884.5 to 901.7 MiB. The earlier 45 min 35 s full prediction
+used 256-query tiles.
+
+A single synthetic Pairformer layer at 1,845 tokens took 17.74 s with
+the previous code and 16.04 s with grouped queries. Both output tensors
+matched byte for byte. Peak allocation for the layer was 945.7 MiB in
+both runs. This check used one unpadded input and ran the previous code
+first, with one trial per version.
