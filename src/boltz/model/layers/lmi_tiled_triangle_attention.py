@@ -2,7 +2,10 @@
 import os
 import torch
 
-from boltz.model.layers.triangular_attention.primitives import _attention
+from boltz.model.layers.triangular_attention.primitives import (
+    _attention,
+    softmax_no_cast,
+)
 
 
 def attention_enabled(z, module):
@@ -23,6 +26,18 @@ def _query_ranges(n, group_tiles):
     if full < n:
         ranges.append((full, n))
     return ranges
+
+
+def _aligned_attention(q, padded_k, v, mask_bias, bias):
+    # Crop the extra key scores before softmax. Padding values would change
+    # the reduction order of the final matrix multiplication.
+    scores = (q @ padded_k.transpose(-1, -2))[..., :v.shape[-2]]
+    for mask in mask_bias:
+        scores.add_(mask)
+    # Adding out of place restores contiguous rows for softmax.
+    scores = scores + bias
+    scores = softmax_no_cast(scores)
+    return scores @ v
 
 
 def triangle_attention_add_(module, z, mask):
@@ -63,6 +78,13 @@ def triangle_attention_add_(module, z, mask):
         and not torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
     )
     query_ranges = _query_ranges(n, group_tiles)
+    # Align wide BF16 score products to eight keys on the default path.
+    key_pad = 0
+    if (
+        group_tiles and n >= 768 and mha.c_hidden == 32
+        and module.no_heads == 4 and "BOLTZ_TRI_ATTN_QUERIES" not in os.environ
+    ):
+        key_pad = -n % 8
     for lo in range(0, n, rows):
         hi = min(n, lo + rows)
         # Independent anchor rows. Keep this normalised snapshot until
@@ -73,13 +95,19 @@ def triangle_attention_add_(module, z, mask):
             mask_bias.append(module.inf * (m[:, lo:hi, None, None, :] - 1))
         # All query tiles share these projections of the original anchor rows.
         k, v = mha._prep_kv(norm)
+        padded_k = torch.nn.functional.pad(k, (0, 0, 0, key_pad)) if key_pad else None
         for qlo, qhi in query_ranges:
             q_x = norm[:, :, qlo:qhi, :]
             q = mha._prep_q(q_x)
-            attended = _attention(q, k, v, mask_bias + [bias[..., qlo:qhi, :]])
+            tile_bias = bias[..., qlo:qhi, :]
+            # Small tails can select a different GEMM and change rounding.
+            if padded_k is not None and qhi - qlo >= 256:
+                attended = _aligned_attention(q, padded_k, v, mask_bias, tile_bias)
+            else:
+                attended = _attention(q, k, v, mask_bias + [tile_bias])
             del q
             update = mha._wrap_up(attended.transpose(-2, -3), q_x)
             x[:, lo:hi, qlo:qhi, :].add_(update)
             del update, attended, q_x
-        del norm, k, v, mask_bias
+        del norm, k, v, padded_k, mask_bias
     return z
