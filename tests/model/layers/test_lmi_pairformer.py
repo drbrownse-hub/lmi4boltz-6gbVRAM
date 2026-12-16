@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from boltz.model.layers import pairformer
+from boltz.model.layers import lmi_tiled_triangle, pairformer
 from boltz.model.layers.lmi_tiled_triangle import triangle_add_
 from boltz.model.layers.lmi_tiled_triangle_attention import triangle_attention_add_
 
@@ -88,6 +88,23 @@ def test_triangle_residual(monkeypatch, op, amp):
     # BF16 output rounding can differ between GEMM shapes.
     tolerance = torch.finfo(torch.bfloat16).eps if amp else 1e-5
     torch.testing.assert_close(actual, expected, rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("incoming", [False, True])
+@pytest.mark.parametrize("rows,cols", [(8, 16), (16, 8), (8, 8)])
+@torch.no_grad()
+def test_paired_triangle_cache(monkeypatch, incoming, rows, cols):
+    layer = make_layer()
+    module = layer.tri_mul_in if incoming else layer.tri_mul_out
+    _, z, _, mask = make_inputs(37)
+    monkeypatch.setenv("BOLTZ_TRI_ROWS", str(rows))
+    monkeypatch.setenv("BOLTZ_TRI_COLS", str(cols))
+    # Exercise the CUDA cache layout on CPU, including the final unpaired tile.
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        expected = triangle_add_(module, z.clone(), mask, incoming)
+        monkeypatch.setattr(lmi_tiled_triangle, "_can_cache_bf16", lambda p, m: True)
+        actual = triangle_add_(module, z.clone(), mask, incoming)
+    assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("op", ["tri_att_start", "tri_att_end"])
