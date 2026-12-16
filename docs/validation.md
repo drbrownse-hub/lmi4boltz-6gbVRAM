@@ -312,3 +312,37 @@ the previous code and 16.04 s with grouped queries. Both output tensors
 matched byte for byte. Peak allocation for the layer was 945.7 MiB in
 both runs. This check used one unpadded input and ran the previous code
 first, with one trial per version.
+
+## Reusing BF16 inputs in chunked transitions on the RTX 3050
+
+During CUDA BF16 inference, layer normalization produces an FP32 tensor.
+The chunked transition now converts that tensor to BF16 once and reuses it
+for both input projections in every hidden-channel chunk. This also applies
+to chunked MSA transitions. The matrix shapes and the order of addition
+stay the same.
+
+For a block of eight rows at 1,845 tokens, the profiler recorded 65
+input-sized conversions before and two after. These counts include
+the conversion to FP32 for normalization. Both versions performed 64
+input matrix multiplications and 32 output matrix multiplications.
+
+| Tokens | Previous pair transition (s) | Reused BF16 input (s) | Peak allocated (MiB), before → after |
+| ---: | ---: | ---: | ---: |
+| 513 | 0.209 | 0.137 | 79.0 → 77.8 |
+| 1,025 | 0.834 | 0.501 | 275.6 → 271.6 |
+| 1,845 | 2.622 | 1.503 | 857.4 → 852.9 |
+
+Times are medians of three alternating trials per version, with CUDA
+synchronization around the complete residual update. Peaks are the
+largest PyTorch allocations observed across the trials, including the
+input. The synthetic inputs used seed 193, batch size one, 128 channels,
+512 hidden channels, eight rows per block and a hidden chunk size of 16.
+PyTorch 2.15.0+cu132 ran with BF16 inputs and autocast, TF32 disabled
+and reduced-precision BF16 accumulation disabled. All three sizes matched
+byte for byte.
+
+With grouped queries and aligned keys enabled in both runs, a complete
+synthetic 1,845-token Pairformer layer took 15.87 s before and 14.46 s
+after. Both output tensors matched byte for byte. Peak allocation was
+945.7 MiB in each run. This layer check used one trial per version, with
+the previous code first.
