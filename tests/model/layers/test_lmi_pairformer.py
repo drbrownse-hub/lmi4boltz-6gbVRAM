@@ -4,6 +4,7 @@ import torch
 from boltz.model.layers import lmi_tiled_triangle, pairformer
 from boltz.model.layers.lmi_tiled_triangle import triangle_add_
 from boltz.model.layers.lmi_tiled_triangle_attention import (
+    _aligned_attention,
     _query_ranges,
     triangle_attention_add_,
 )
@@ -151,3 +152,24 @@ def test_triangle_attention_reuses_key_value_projections(monkeypatch, op):
 
     assert key_rows == value_rows == [4, 4, 3]
     torch.testing.assert_close(z, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_aligned_attention_ignores_extra_keys(masked):
+    from boltz.model.layers.triangular_attention.primitives import _attention
+
+    torch.manual_seed(193)
+    q = torch.randn(1, 1, 4, 16, 32, dtype=torch.bfloat16)
+    k = torch.randn(1, 1, 4, 37, 32, dtype=torch.bfloat16)
+    v = torch.randn_like(k)
+    bias = torch.randn(1, 1, 4, 16, 37, dtype=torch.bfloat16)
+    mask_bias = []
+    if masked:
+        mask = torch.zeros(1, 1, 1, 1, 37)
+        mask[..., -3:] = -1e9
+        mask_bias.append(mask)
+
+    expected = _attention(q, k, v, mask_bias + [bias])
+    padded = torch.nn.functional.pad(k, (0, 0, 0, 3))
+    actual = _aligned_attention(q, padded, v, mask_bias, bias)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))

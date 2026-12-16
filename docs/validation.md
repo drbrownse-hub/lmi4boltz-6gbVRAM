@@ -312,3 +312,29 @@ the previous code and 16.04 s with grouped queries. Both output tensors
 matched byte for byte. Peak allocation for the layer was 945.7 MiB in
 both runs. This check used one unpadded input and ran the previous code
 first, with one trial per version.
+
+## Aligning BF16 attention key tiles on the RTX 3050
+
+The grouped BF16 path rounds the key count up to a multiple of eight
+for the query-key matrix multiplication. It drops the extra scores
+before softmax and uses the original value tensor. Partial query tiles
+use the original calculation because a one-query tile showed a rounding
+difference with aligned keys.
+
+At 1,845 tokens, the sums of both attention directions' median times
+were as follows. The baseline uses grouped queries without key alignment.
+
+| Padding | Grouped queries (s) | With key alignment (s) | Time saved |
+| --- | ---: | ---: | ---: |
+| None | 6.91 | 6.19 | 10.4% |
+| 3 tokens | 8.79 | 8.31 | 5.5% |
+
+The comparison used the same synthetic setup as the grouped query
+benchmark, with two alternating trials per implementation and direction.
+Both directions matched byte for byte with and without padding. Peak
+PyTorch allocation per attention call increased by 0.48 MiB.
+
+A single unpadded synthetic Pairformer layer took 16.48 s with grouped
+queries and 15.58 s with key alignment, with one trial per version.
+Both layer outputs matched byte for byte and peak allocation was
+945.7 MiB in both runs. These are operator and layer measurements.
