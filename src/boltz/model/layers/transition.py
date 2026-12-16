@@ -1,5 +1,6 @@
 from typing import Optional
 
+import torch
 from torch import Tensor, nn
 
 import boltz.model.layers.initialize as init
@@ -65,7 +66,18 @@ class Transition(nn.Module):
             x = self.fc3(x)
             return x
         else:
-            # Compute in chunks
+            # CUDA autocast normalizes in FP32, then casts the same input for
+            # both projections in every chunk. Reuse that BF16 conversion.
+            if (
+                x.is_cuda
+                and x.dtype == torch.float32
+                and not torch.is_grad_enabled()
+                and torch.is_autocast_enabled()
+                and hasattr(torch, "get_autocast_dtype")
+                and torch.get_autocast_dtype("cuda") == torch.bfloat16
+            ):
+                x = x.bfloat16()
+
             for i in range(0, self.hidden, chunk_size):
                 fc1_slice = self.fc1.weight[i : i + chunk_size, :]
                 fc2_slice = self.fc2.weight[i : i + chunk_size, :]

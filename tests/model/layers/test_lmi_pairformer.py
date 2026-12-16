@@ -27,6 +27,33 @@ def make_inputs(n):
     return s, z, mask, mask[:, :, None] * mask[:, None, :]
 
 
+def test_cuda_bf16_chunked_pair_transition(monkeypatch):
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        pytest.skip("Requires CUDA BF16")
+
+    monkeypatch.setenv("BOLTZ_TRANSITION_ROWS", "8")
+    monkeypatch.setenv("BOLTZ_TRANSITION_MIN_TOKENS", "1")
+    torch.manual_seed(193)
+    transition = pairformer.Transition(128, 512).cuda().eval()
+    with torch.no_grad():
+        transition.fc3.weight.normal_(0, 0.07)
+    # Nine rows from a 1,025-token input exercise a full block and a tail.
+    z = torch.randn(1, 9, 1025, 128, device="cuda", dtype=torch.bfloat16)
+
+    # Grad-enabled evaluation casts each projection separately. Compare the
+    # same row and channel slices in the optimized inference path.
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        expected = z.clone()
+        for block in expected.split(8, dim=1):
+            block.add_(transition(block, 16).detach())
+        with torch.no_grad():
+            actual = pairformer._lmi_transition_add_rows(z.clone(), transition, 16)
+
+    assert torch.isfinite(actual).all()
+    assert not torch.equal(z, expected)
+    assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+
+
 @pytest.mark.parametrize("n", [37, 127, 128, 129])
 @torch.no_grad()
 def test_pairformer_tiling(monkeypatch, n):
