@@ -4,7 +4,7 @@ With aggressive offloading and breaking down computations into smaller chunks, I
 
 It processes large pair, MSA, and attention tensors in smaller blocks, keeps selected intermediates in system RAM, and can move inactive model modules off the GPU between inference stages. It also adds optional CPU confidence scoring and checkpoint/resume support.
 
-The [validation results](docs/validation.md) cover agreement with LMI4Boltz, recovery from both checkpoint stages, and a paired VRAM study. Disabling reduced-precision BF16 accumulation added no measurable peak VRAM on the 117–468-token test inputs. I haven’t rerun the 1,845-token benchmark with that change.
+The [validation results](docs/validation.md) cover agreement with LMI4Boltz, recovery from both checkpoint stages, and a paired VRAM study. Disabling reduced-precision BF16 accumulation added no measurable peak VRAM on the 117–468-token test inputs.
 
 Is it practical? Not really. But I did have a use case for it, so maybe you will too - not everyone has the hardware.
 
@@ -14,23 +14,24 @@ Compared against five Tamarind Bio Boltz-2 predictions, with a tetramer Cα RMSD
 
 ## Inference optimizations
 
-- **Triangle multiplication** keeps the wider tile on the GPU and packs the projections in host RAM to avoid repeated GPU rearrangement. At 1,845 synthetic tokens on the RTX 3050, the two BF16 multiplication calls together ran 3.44× as fast as the previous tiled implementation. Peak GPU allocation per call fell from 1,027 to 984 MiB.
+- **Triangle multiplication** packs projections in host RAM and reuses them on the GPU. With BF16 projections and a binary mask, it can transfer two tiles together while computing each at its original size. At 1,845 synthetic tokens on the RTX 3050, this [cache optimization](docs/validation.md#paired-bf16-tiles-for-triangle-multiplication) cut the combined BF16 time from 16.50 to 6.62 seconds. Peak GPU allocation per call fell from 984 to 929 MiB.
 - **Triangle attention** reuses the key and value projections across query tiles and skips the mask addition when all tokens are valid. At the same size, the two BF16 attention calls together took 22.8% less time with no padding and 5.6% less time with three padded tokens. Peak GPU allocation stayed at about 885 MiB per call.
 
-Both optimizations produced bit-for-bit matching outputs in the tested FP32 and BF16 cases. The timings cover isolated operators on synthetic inputs. Full-model timing with these optimizations remains unmeasured. See the [benchmark methods and results](docs/validation.md#tiled-triangle-multiplication-on-the-rtx-3050).
+Both optimizations produced bit-for-bit matching outputs in the tested FP32 and BF16 cases. The timings cover isolated operators on synthetic inputs. See the [benchmark methods and results](docs/validation.md#tiled-triangle-multiplication-on-the-rtx-3050).
 
 
-## RTX 3050 (6 GB) benchmark [15.12.2026]
+## RTX 3050 (6 GB) benchmarks
 
 ### End-to-end Boltz-2 inference
 
-This run used the 1,845-token input with seed 193, one recycle, 20 diffusion steps, and one diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The parent repository ran out of VRAM at startup.
+Both runs used the 1,845-token input with seed 193, one recycle, 20 diffusion steps, and one diffusion sample. Fused kernels and remote MSA generation were disabled. The fork used stage-aware offloading and CPU confidence heads. The parent repository ran out of VRAM at startup.
 
-| Metric | Result |
-| --- | ---: |
-| Wall time | 2 h 59 min 9 s |
-| Peak sampled GPU memory (device-wide) | 5,308 MiB |
-| Peak sampled host RAM (process RSS) | 19.0 GiB |
+| Metric | Baseline | With triangle optimizations |
+| --- | ---: | ---: |
+| Wall time | 2 h 59 min 9 s | 45 min 35 s |
+| Peak sampled GPU memory (device-wide) | 5,308 MiB | 4,812 MiB |
+
+The optimized run was **3.93× as fast**. See the [end-to-end comparison](docs/validation.md#end-to-end-rtx-3050-benchmark).
 
 ### Triangle operator microbenchmarks
 
