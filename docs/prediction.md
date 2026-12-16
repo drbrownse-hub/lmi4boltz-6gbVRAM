@@ -358,11 +358,18 @@ differences observed on the RTX 3050 and is checked when resuming.
 | --- | --- | --- |
 | `BOLTZ_TRI_MIN_TOKENS`, `BOLTZ_TRI_ATTN_MIN_TOKENS`, `BOLTZ_TRANSITION_MIN_TOKENS` | `128` each | Token threshold for the corresponding tiled operator. `0` disables that path. |
 | `BOLTZ_TRI_PROJECT_ROWS`, `BOLTZ_TRI_ROWS`, `BOLTZ_TRI_COLS` | `8`, `32`, `64` | Triangle multiplication projection rows, output rows and output columns |
-| `BOLTZ_TRI_ATTN_ROWS`, `BOLTZ_TRI_ATTN_QUERIES`, `BOLTZ_TRI_ATTN_BIAS_ROWS` | `1`, `256`, `8` | Attention anchor rows, query tokens and bias rows |
+| `BOLTZ_TRI_ATTN_ROWS`, `BOLTZ_TRI_ATTN_QUERIES`, `BOLTZ_TRI_ATTN_BIAS_ROWS` | `1`, automatic, `8` | Attention anchor rows, query tokens and bias rows |
 | `BOLTZ_REL_POS_ROWS`, `BOLTZ_CONTACT_ROWS`, `BOLTZ_RECYCLE_ROWS`, `BOLTZ_TEMPLATE_ROWS`, `BOLTZ_TEMPLATE_AGG_ROWS`, `BOLTZ_TRANSITION_ROWS` | `8` each | Pair tensor rows per block |
 | `LMI_BULK_ROWS` | `8` | Block rows for streamed operations. `0` disables the bulk paths that check this flag. |
 | `LMI_BULK_MSA_SEQS`, `LMI_BULK_OPM_COLS`, `LMI_BULK_ATTN_ROWS` | `16`, `512`, `32` | MSA sequence rows, outer-product columns and attention queries per block |
 | `LMI_BULK_MAP_ROWS`, `LMI_BULK_ATOM_WINDOWS` | `128`, `8` | Atom-to-token map rows and atom windows per block |
+
+By default, triangle attention uses 256-query tiles. With CUDA BF16
+projections and reduced-precision BF16 accumulation disabled, it groups
+up to four full tiles when processing one sample and one anchor row at
+a time, with up to four heads and 2,048 tokens. A final partial tile
+runs separately. Set `BOLTZ_TRI_ATTN_QUERIES=256` to keep the smaller
+tiles when VRAM is tight. Any explicit query width disables grouping.
 
 The benchmark covers a single GPU and one structure sample. The 6 GB evidence does not establish support for other hardware, real templates, affinity or multiple samples.
 

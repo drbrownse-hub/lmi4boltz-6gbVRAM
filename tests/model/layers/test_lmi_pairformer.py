@@ -3,7 +3,10 @@ import torch
 
 from boltz.model.layers import lmi_tiled_triangle, pairformer
 from boltz.model.layers.lmi_tiled_triangle import triangle_add_
-from boltz.model.layers.lmi_tiled_triangle_attention import triangle_attention_add_
+from boltz.model.layers.lmi_tiled_triangle_attention import (
+    _query_ranges,
+    triangle_attention_add_,
+)
 
 
 def make_layer():
@@ -105,6 +108,30 @@ def test_paired_triangle_cache(monkeypatch, incoming, rows, cols):
         monkeypatch.setattr(lmi_tiled_triangle, "_can_cache_bf16", lambda p, m: True)
         actual = triangle_add_(module, z.clone(), mask, incoming)
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.parametrize("n,widths", [
+    (255, [255]),
+    (512, [512]),
+    (1025, [1024, 1]),
+    (1845, [1024, 768, 53]),
+    (2048, [1024, 1024]),
+])
+def test_grouped_query_tiles(monkeypatch, n, widths):
+    monkeypatch.delenv("BOLTZ_TRI_ATTN_QUERIES", raising=False)
+    ranges = _query_ranges(n, group_tiles=True)
+    assert [hi - lo for lo, hi in ranges] == widths
+    assert [i for lo, hi in ranges for i in range(lo, hi)] == list(range(n))
+
+
+def test_query_tile_override(monkeypatch):
+    monkeypatch.delenv("BOLTZ_TRI_ATTN_QUERIES", raising=False)
+    expected = [(0, 256), (256, 512), (512, 513)]
+    assert _query_ranges(513, group_tiles=False) == expected
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "256")
+    assert _query_ranges(513, group_tiles=True) == expected
+    monkeypatch.setenv("BOLTZ_TRI_ATTN_QUERIES", "300")
+    assert _query_ranges(513, group_tiles=True) == [(0, 300), (300, 513)]
 
 
 @pytest.mark.parametrize("op", ["tri_att_start", "tri_att_end"])

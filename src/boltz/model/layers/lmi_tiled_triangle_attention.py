@@ -11,13 +11,26 @@ def attention_enabled(z, module):
             and z.ndim == 4 and z.shape[1] >= threshold)
 
 
+def _query_ranges(n, group_tiles):
+    override = os.environ.get("BOLTZ_TRI_ATTN_QUERIES")
+    if override is not None or not group_tiles:
+        width = 256 if override is None else max(1, int(override))
+        return [(lo, min(n, lo + width)) for lo in range(0, n, width)]
+
+    # Combining a partial tile with full tiles can change BF16 rounding.
+    full = n - n % 256
+    ranges = [(lo, min(full, lo + 1024)) for lo in range(0, full, 1024)]
+    if full < n:
+        ranges.append((full, n))
+    return ranges
+
+
 def triangle_attention_add_(module, z, mask):
     """Use the original unfused MHA, preserving all keys and global bias."""
     assert z.ndim == 4 and z.shape[1] == z.shape[2]
     assert mask.shape == z.shape[:-1]
     assert not module.training and not torch.is_grad_enabled()
     rows = max(1, int(os.environ.get("BOLTZ_TRI_ATTN_ROWS", "1")))
-    queries = max(1, int(os.environ.get("BOLTZ_TRI_ATTN_QUERIES", "256")))
     bias_rows = max(1, int(os.environ.get("BOLTZ_TRI_ATTN_BIAS_ROWS", "8")))
     # The ending-node implementation uses the same calculation transposed.
     x = z if module.starting else z.transpose(1, 2)
@@ -43,6 +56,13 @@ def triangle_attention_add_(module, z, mask):
         bias[:, :, lo:hi, :].copy_(block.permute(0, 3, 1, 2))
         del block
     bias = bias.unsqueeze(1)  # B, 1, H, Q, K
+    # Limit each grouped BF16 score tensor to 16 MiB (4 x 1024 x 2048).
+    group_tiles = (
+        bias.is_cuda and bias.dtype == torch.bfloat16
+        and b == rows == 1 and module.no_heads <= 4 and n <= 2048
+        and not torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction
+    )
+    query_ranges = _query_ranges(n, group_tiles)
     for lo in range(0, n, rows):
         hi = min(n, lo + rows)
         # Independent anchor rows. Keep this normalised snapshot until
@@ -53,8 +73,7 @@ def triangle_attention_add_(module, z, mask):
             mask_bias.append(module.inf * (m[:, lo:hi, None, None, :] - 1))
         # All query tiles share these projections of the original anchor rows.
         k, v = mha._prep_kv(norm)
-        for qlo in range(0, n, queries):
-            qhi = min(n, qlo + queries)
+        for qlo, qhi in query_ranges:
             q_x = norm[:, :, qlo:qhi, :]
             q = mha._prep_q(q_x)
             attended = _attention(q, k, v, mask_bias + [bias[..., qlo:qhi, :]])
